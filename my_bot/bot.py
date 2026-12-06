@@ -453,8 +453,8 @@ USE_PVS = False         # principal variation search
 USE_NULL_MOVE = False   # null-move pruning
 USE_LMR = True          # late move reductions
 USE_ASPIRATION = False  # aspiration windows at the root
-USE_FUTILITY = False    # futility pruning at depth 1-2
-USE_DELTA = False       # delta pruning in quiescence
+USE_FUTILITY = True     # futility pruning at depth 1-2
+USE_DELTA = True        # delta pruning in quiescence
 USE_CHECK_EXT = False   # check extension
 
 LMR_AFTER = 3                        # the first 3 moves are never reduced
