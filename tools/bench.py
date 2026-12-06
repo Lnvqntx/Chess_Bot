@@ -13,6 +13,7 @@ Positions: 10 Chess960 starts (fixed seed), each also played forward 16, 32 and
 are all included. Everything is deterministic: same positions every run.
 
   python tools/bench.py my_bot versions/v2.py --depth 4
+  python tools/bench.py my_bot versions/v3.py --time 0.25   # also: average depth reached by get_move()
 """
 
 import argparse
@@ -85,10 +86,26 @@ def bench(mod, fens, depth):
     return eval_rate, nodes, t
 
 
+def timed(mod, fens, time_limit):
+    """Call get_move() on every position with a real time limit (TT emptied before
+    each, as positions are unrelated). Returns average depth reached (the last
+    finished depth, from the bot's LAST_INFO) and the total search time."""
+    depths = []
+    t0 = time.perf_counter()
+    for f in fens:
+        b = chess.Board(f, chess960=True)
+        mod.TT.clear()
+        mod.LAST_INFO.clear()
+        mod.get_move(b, time_limit)
+        depths.append(mod.LAST_INFO.get("depth", 0))
+    return sum(depths) / len(depths), time.perf_counter() - t0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("bots", nargs="+")
     ap.add_argument("--depth", type=int, default=4)
+    ap.add_argument("--time", type=float, default=0.0, help="also measure average depth reached at this time/move")
     args = ap.parse_args()
     mods = [load(b) for b in args.bots]
     fens = make_positions(mods[-1])
@@ -96,6 +113,9 @@ def main():
     for name, mod in zip(args.bots, mods):
         eval_rate, nodes, t = bench(mod, fens, args.depth)
         print(f"{name:28} eval {eval_rate:8.0f}/s | search {nodes:7} nodes in {t:5.1f}s = {nodes / t:6.0f} nodes/s")
+        if args.time > 0:
+            avg_depth, tt = timed(mod, fens, args.time)
+            print(f"{'':28} get_move at {args.time}s: average depth {avg_depth:.2f} ({tt:.1f}s for {len(fens)} moves)")
 
 
 if __name__ == "__main__":

@@ -445,6 +445,37 @@ def score_from_tt(score, ply):
     return score
 
 
+# ---------------------------------------------------------------------------
+# Search features. v4 added them one at a time, each tested against the version
+# before it (results in PLAN.md). A feature that did not win is switched off here.
+# ---------------------------------------------------------------------------
+USE_NULL_MOVE = False   # null-move pruning
+USE_LMR = False         # late move reductions
+USE_ASPIRATION = False  # aspiration windows at the root
+USE_FUTILITY = False    # futility pruning at depth 1-2
+USE_DELTA = False       # delta pruning in quiescence
+USE_CHECK_EXT = False   # check extension
+
+LMR_AFTER = 3                        # the first 3 moves are never reduced
+FUTILITY_MARGIN = [0, 150, 300]      # by depth left (centipawns): about 1.5 and 3 pawns
+DELTA_MARGIN = 200                   # 2 pawns of slack on top of the captured piece
+DELTA_GAIN = [0] + [max(MG_VALUE[p], EG_VALUE[p]) for p in range(1, 7)]   # value of a captured piece
+ASPIRATION_WINDOW = 40               # first window: previous score +- 40 centipawns
+
+# Rules under which a null move ("pass") is a sensible test. python-chess can push
+# a null move in any variant, but it only means "the same position, opponent to move"
+# where passing is never good for you except in zugzwang. In antichess captures are
+# compulsory and the aim is to lose your pieces, so a pass proves nothing there.
+# An unknown variant (such as the finals rule change) is excluded until we have
+# looked at its rules.
+NULL_MOVE_VARIANTS = {"chess", "kingofthehill", "3check", "crazyhouse", "atomic"}
+# Rules under which futility and delta pruning are safe. They assume that only a
+# capture (worth the captured piece) or a check can change the score a lot in one
+# move. That is false in king of the hill (a quiet king move can win), atomic
+# (a capture also blows up the neighbours), crazyhouse (captured pieces come back),
+# three-check (any check is a step towards winning): so standard rules only.
+PRUNING_VARIANTS = {"chess"}
+
 # Most-valuable-victim / least-valuable-attacker ordering values.
 ORDER_VALUE = [0, 1, 3, 3, 5, 9, 20]
 
@@ -458,6 +489,9 @@ class Searcher:
         self.history = [[0] * 4096, [0] * 4096]
         self.game_keys = set()    # keys of the positions played so far in this game (see set_game)
         self.path = []            # keys of the positions on the line being searched
+        self.root_depth = 1       # depth of the current iteration
+        self.null_ok = False      # null-move pruning allowed under these rules (set in get_move)
+        self.prune_ok = False     # futility / delta pruning allowed under these rules
 
     def set_game(self, board):
         """Remember the keys of the game's earlier positions, for repetition checks.
@@ -559,7 +593,16 @@ class Searcher:
                 return stand
         if qdepth <= 0:
             return evaluate(board)
+        # DELTA PRUNING (not in check, standard rules only): even winning the captured
+        # piece for free plus a safety margin cannot lift the score up to alpha, so this
+        # capture cannot change the result here. Skipped when alpha is a mate score.
+        delta = USE_DELTA and self.prune_ok and not in_check and -MATE_BOUND < alpha < MATE_BOUND
+        piece_type_at = board.piece_type_at
         for m in self.order(board, moves, ply):
+            if delta and not m.promotion:
+                victim = piece_type_at(m.to_square) or PAWN          # en passant -> pawn
+                if stand + DELTA_GAIN[victim] + DELTA_MARGIN <= alpha:
+                    continue
             board.push(m)
             score = -self.quiesce(board, -beta, -alpha, ply + 1, qdepth - 1)
             board.pop()
@@ -571,8 +614,16 @@ class Searcher:
                         break
         return best
 
-    def negamax(self, board, depth, alpha, beta, ply):
+    def negamax(self, board, depth, alpha, beta, ply, allow_null=True):
+        """Score of `board` for the side to move, searched `depth` plies deep.
+        Fail-soft alpha-beta: the result can lie outside (alpha, beta), and then it is
+        only a bound (>= beta: "at least this", <= alpha: "at most this").
+        `allow_null` is False right after a null move (two passes in a row prove nothing)."""
         self.check_time()
+        # A PV ("principal variation") node has an open window: its exact score matters.
+        # In PVS almost every other node is searched with a null window (beta = alpha + 1),
+        # where we only need to know "better than alpha or not".
+        pv_node = beta - alpha > 1
         # Draws by the 50-move rule, or by repetition: inside the search a single
         # repetition already counts as a draw (if repeating is good for one side, it
         # can repeat again). A position repeats if its key is one we saw earlier in
@@ -588,10 +639,16 @@ class Searcher:
                     return 0
         if board.is_variant_end():
             return self.terminal_score(board, ply)
+        in_check = board.is_check()
+        # CHECK EXTENSION: a position in check is searched one ply deeper, so forcing
+        # lines are not cut off just before the point. Capped by ply so a long series
+        # of checks cannot blow up the search.
+        if USE_CHECK_EXT and in_check and ply < 2 * self.root_depth:
+            depth += 1
         if depth <= 0:
             # Quiescence handles checkmate itself when in check; otherwise check
             # for stalemate here (no legal move at all).
-            if not board.is_check() and not any(True for _ in board.legal_moves):
+            if not in_check and not any(True for _ in board.legal_moves):
                 return self.terminal_score(board, ply)
             return self.quiesce(board, alpha, beta, ply, 8)
 
@@ -618,21 +675,97 @@ class Searcher:
         if not moves:
             return self.terminal_score(board, ply)
 
+        # Static evaluation, needed by the pruning below. Only at null-window nodes
+        # that are not in check: at PV nodes we want the exact score, and in check
+        # the static evaluation means little (the side to move may be getting mated).
+        static_eval = None
+        if not pv_node and not in_check:
+            static_eval = evaluate(board)
+
+            # --- NULL-MOVE PRUNING ---
+            # Idea: let the side to move "pass" (play no move) and search the result
+            # less deeply. If even after giving the opponent a free move we are still
+            # >= beta, a real move would almost surely be >= beta too (having the move
+            # is nearly always an advantage), so we cut off right away.
+            # Where it is risky: ZUGZWANG, positions where every move makes things worse,
+            # so passing would be better than any real move. Then the null move wrongly
+            # claims ">= beta". Zugzwang is common in king-and-pawn endings, so we do not
+            # pass when the side to move has only pawns and king left. We also never pass
+            # while in check (passing would be illegal), never twice in a row, and only
+            # under rules where a pass makes sense (see null_ok in get_move).
+            if (USE_NULL_MOVE and allow_null and self.null_ok and depth >= 3
+                    and static_eval >= beta and -MATE_BOUND < beta < MATE_BOUND
+                    and (board.knights | board.bishops | board.rooks | board.queens)
+                    & board.occupied_co[board.turn]):
+                r = 3 if depth >= 6 else 2                  # reduce more in deeper searches
+                board.push(chess.Move.null())
+                score = -self.negamax(board, depth - 1 - r, -beta, -beta + 1, ply + 1, False)
+                board.pop()
+                if score >= beta:
+                    # A "mate" found after a pass is not trustworthy: return beta instead.
+                    return score if score < MATE_BOUND else beta
+
+        # --- FUTILITY PRUNING (decided here, applied per move below) ---
+        # Close to the leaves (1-2 plies left), if the static evaluation plus a generous
+        # margin is still <= alpha, a quiet move is very unlikely to raise the score by
+        # that much in so few plies, so we skip quiet moves. Captures, promotions and
+        # checks are still searched: they are the moves that CAN change the score a lot.
+        # Never in check, never at PV nodes, never near mate scores, standard rules only.
+        futile = (USE_FUTILITY and self.prune_ok and static_eval is not None and depth <= 2
+                  and -MATE_BOUND < alpha < MATE_BOUND
+                  and static_eval + FUTILITY_MARGIN[depth] <= alpha)
+
         alpha_orig = alpha
         best = -INF
         best_move = None
+        killers = self.killers[ply] if ply < 128 else (None, None)
+        them = board.occupied_co[not board.turn]
+        searched = 0
         self.path.append(key)                    # this position is now on the searched line
         for m in self.order(board, moves, ply, tt_move):
+            # Quiet = not a capture (en passant counts as one) and not a promotion.
+            quiet = not (BB_SQUARES[m.to_square] & them or m.promotion
+                         or board.is_en_passant(m))
             board.push(m)
-            score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            if searched == 0:
+                # The first move (usually the TT / best move) gets the full window.
+                score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            else:
+                gives_check = board.is_check()
+                if futile and quiet and not gives_check:
+                    board.pop()
+                    continue                 # futility pruning: skip this quiet move
+                # --- LATE MOVE REDUCTIONS (LMR) ---
+                # Moves are ordered best-first, so a quiet move that comes late in the
+                # list is rarely the best one. Search it 1-2 plies less deep. If the
+                # shallow search says it beats alpha after all, search it again at
+                # full depth, so a good move is only delayed, not lost. Not used for
+                # captures, promotions, checks, killers, or when we are in check.
+                reduction = 0
+                if (USE_LMR and depth >= 3 and searched >= LMR_AFTER and quiet
+                        and not in_check and not gives_check
+                        and m != killers[0] and m != killers[1]):
+                    reduction = 2 if (searched >= 8 and depth >= 5) else 1
+                # --- PVS: PRINCIPAL VARIATION SEARCH ---
+                # With good ordering the first move is usually the best. For every
+                # other move we only ask "is it better than alpha?" using a null
+                # window (alpha, alpha + 1), which is much cheaper than a full search.
+                # If the answer is yes (score > alpha), the move may really be better,
+                # so it is searched again with the full window to get its exact score.
+                score = -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
+                if reduction and score > alpha:
+                    score = -self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1)
+                if alpha < score < beta:
+                    score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             board.pop()
+            searched += 1
             if score > best:
                 best = score
                 best_move = m
                 if score > alpha:
                     alpha = score
                     if score >= beta:
-                        if not board.is_capture(m):
+                        if quiet:
                             self.remember_cutoff(board, m, depth, ply)
                         break
         self.path.pop()
@@ -648,23 +781,35 @@ class Searcher:
         return best
 
     def root(self, board, depth, moves, alpha=-INF, beta=INF):
-        """Search every root move; returns (best_score, moves sorted best-first).
+        """Search every root move inside the window (alpha, beta); returns
+        (best_score, moves sorted best-first). The first move gets the full window,
+        the others a null window first (PVS, see negamax).
         While it runs, self.root_best holds the best move this iteration has fully
-        searched so far, so an iteration cut off by the clock is not wasted."""
+        searched so far, so an iteration cut off by the clock is not wasted. It is only
+        set for a score above alpha: a score <= alpha (aspiration fail-low) is just an
+        upper bound and says nothing about which move is best."""
         self.path = []
         self.root_best = None
+        self.root_depth = depth
         scored = []
         best = -INF
-        for m in moves:
+        for i, m in enumerate(moves):
+            a = max(alpha, best)
             board.push(m)
             try:
-                score = -self.negamax(board, depth - 1, -beta, -max(alpha, best), 1)
+                if i == 0:
+                    score = -self.negamax(board, depth - 1, -beta, -a, 1)
+                else:
+                    score = -self.negamax(board, depth - 1, -a - 1, -a, 1)
+                    if a < score < beta:
+                        score = -self.negamax(board, depth - 1, -beta, -a, 1)
             finally:
                 board.pop()
             scored.append((score, m))
             if score > best:
                 best = score
-                self.root_best = m
+                if score > alpha:
+                    self.root_best = m
         scored.sort(key=lambda x: -x[0])
         return best, [m for _, m in scored]
 
@@ -674,6 +819,44 @@ class Searcher:
 TIME_START_FRACTION = 0.4
 
 LAST_INFO = {}   # depth / nodes of the last search, for our testing tools only
+
+
+def null_move_works(board):
+    """True if python-chess can push and pop a null move on this board class
+    (a custom rule variant might not support it)."""
+    try:
+        b = board.copy(stack=False)
+        b.push(chess.Move.null())
+        b.pop()
+        return True
+    except Exception:
+        return False
+
+
+def aspiration_search(s, board, depth, ordered, prev_score):
+    """ASPIRATION WINDOWS: the score rarely changes much from one depth to the next,
+    so search the root with a narrow window around the previous score instead of
+    (-infinity, +infinity). A narrow window prunes more, so the search is faster.
+    If the true score falls outside the window, the search "fails" (low: score <=
+    alpha, high: score >= beta) and only gives a bound; then that side of the window
+    is widened (3x each time, then fully open) and the depth is searched again.
+    Safe: in the worst case the last re-search uses the full window."""
+    window = ASPIRATION_WINDOW
+    alpha, beta = prev_score - window, prev_score + window
+    while True:
+        score, new_order = s.root(board, depth, ordered, alpha, beta)
+        if score <= alpha:
+            # Fail low: every move is <= alpha, their scores are only upper bounds,
+            # so keep the old move order (best move from the last depth first).
+            window *= 3
+            alpha = score - window if window < 600 else -INF
+        elif score >= beta:
+            # Fail high: the move that broke beta is first in new_order; search it first.
+            ordered = new_order
+            window *= 3
+            beta = score + window if window < 600 else INF
+        else:
+            return score, new_order
 
 
 def get_move(board: chess.Board, time_limit: float) -> chess.Move:
@@ -697,14 +880,20 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
         s = Searcher()
         s.deadline = start + budget
         s.set_game(board)
+        s.null_ok = board.uci_variant in NULL_MOVE_VARIANTS and null_move_works(board)
+        s.prune_ok = board.uci_variant in PRUNING_VARIANTS
         ordered = s.order(board, moves, 0)
         best_move = ordered[0]
         depth = 1
+        score = 0
         prev_iter_time = 0.0
         while depth < 64:
             iter_start = time.perf_counter()
             try:
-                score, ordered = s.root(board, depth, ordered)
+                if USE_ASPIRATION and depth >= 4 and -MATE_BOUND < score < MATE_BOUND:
+                    score, ordered = aspiration_search(s, board, depth, ordered, score)
+                else:
+                    score, ordered = s.root(board, depth, ordered)
             except OutOfTime:
                 # The clock ran out in the middle of this depth. The previous best move is
                 # always searched first, and a later move only replaces root_best if it
