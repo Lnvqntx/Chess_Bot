@@ -164,7 +164,7 @@ class OutOfTime(Exception):
 # The TT remembers what we already found out about a position, so we don't search
 # it twice. Key: a hash of python-chess's _transposition_key() (pieces, side to
 # move, castling rights, en-passant square; also pockets / check counts in variants).
-# Value: (depth, bound, score, best_move).
+# Value: (depth, bound, score, best_move as an int, see move_to_int).
 #   EXACT: the true score (searched with an open window)
 #   LOWER: score is at least this (a beta cut-off happened)
 #   UPPER: score is at most this (no move raised alpha)
@@ -173,6 +173,18 @@ EXACT, LOWER, UPPER = 0, 1, 2
 TT = {}
 TT_MAX_ENTRIES = 400_000      # ~120 MB (measured); the table is emptied when it gets this big
 _tt_variant = None            # which rule variant the table belongs to
+
+
+def move_to_int(m):
+    """Store moves in the TT as plain ints, not Move objects. A tuple of ints is
+    ignored by Python's garbage collector; with Move objects inside, the collector
+    had to walk the whole table now and then, which paused the search for up to
+    0.2 s (enough to lose on time). It also uses less memory."""
+    return m.from_square | (m.to_square << 6) | ((m.promotion or 0) << 12) | ((m.drop or 0) << 15)
+
+
+def int_to_move(code):
+    return chess.Move(code & 63, (code >> 6) & 63, (code >> 12) & 7 or None, (code >> 15) & 7 or None)
 
 
 def score_to_tt(score, ply):
@@ -205,7 +217,6 @@ class Searcher:
         self.killers = [[None, None] for _ in range(128)]
         # history[colour][from * 64 + to]: bonus for quiet moves that caused cut-offs
         self.history = [[0] * 4096, [0] * 4096]
-        self.max_ext_ply = 0      # no check extensions past this ply (set per iteration)
         self.game_keys = set()    # keys of the positions played so far in this game (see set_game)
         self.path = []            # keys of the positions on the line being searched
 
@@ -338,11 +349,6 @@ class Searcher:
                     return 0
         if board.is_variant_end():
             return self.terminal_score(board, ply)
-        # Check extension: when the side to move is in check, search one ply deeper.
-        # Checks are forcing, and cutting them off early hides mates and tactics.
-        # Capped by ply so a long series of checks can't make the search explode.
-        if ply < self.max_ext_ply and board.is_check():
-            depth += 1
         if depth <= 0:
             # Quiescence handles checkmate itself when in check; otherwise check
             # for stalemate here (no legal move at all).
@@ -356,7 +362,9 @@ class Searcher:
         entry = TT.get(key)
         tt_move = None
         if entry is not None:
-            e_depth, e_bound, e_score, tt_move = entry
+            e_depth, e_bound, e_score, tt_code = entry
+            if tt_code is not None:
+                tt_move = int_to_move(tt_code)
             if e_depth >= depth:
                 # The stored result came from a search at least as deep as this one: reuse it.
                 e_score = score_from_tt(e_score, ply)
@@ -397,14 +405,13 @@ class Searcher:
             bound = EXACT
         else:
             bound = UPPER
-        TT[key] = (depth, bound, score_to_tt(best, ply), best_move)
+        TT[key] = (depth, bound, score_to_tt(best, ply), move_to_int(best_move))
         return best
 
     def root(self, board, depth, moves, alpha=-INF, beta=INF):
         """Search every root move; returns (best_score, moves sorted best-first).
         While it runs, self.root_best holds the best move this iteration has fully
         searched so far, so an iteration cut off by the clock is not wasted."""
-        self.max_ext_ply = 2 * depth
         self.path = []
         self.root_best = None
         scored = []
