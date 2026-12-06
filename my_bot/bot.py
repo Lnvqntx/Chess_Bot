@@ -451,7 +451,7 @@ def score_from_tt(score, ply):
 # ---------------------------------------------------------------------------
 USE_PVS = False         # principal variation search
 USE_NULL_MOVE = False   # null-move pruning
-USE_LMR = False         # late move reductions
+USE_LMR = True          # late move reductions
 USE_ASPIRATION = False  # aspiration windows at the root
 USE_FUTILITY = False    # futility pruning at depth 1-2
 USE_DELTA = False       # delta pruning in quiescence
@@ -747,15 +747,15 @@ class Searcher:
                     continue
                 # --- LATE MOVE REDUCTIONS (LMR) ---
                 # Moves are ordered best-first, so a quiet move that comes late in the
-                # list is rarely the best one. Search it 1-2 plies less deep. If the
+                # list is rarely the best one. Search it 1 ply less deep. If the
                 # shallow search says it beats alpha after all, search it again at
                 # full depth, so a good move is only delayed, not lost. Not used for
                 # captures, promotions, checks, killers, or when we are in check.
                 reduction = 0
-                if (USE_LMR and depth >= 3 and searched >= LMR_AFTER and quiet
+                if (USE_LMR and depth >= 4 and searched >= LMR_AFTER and quiet
                         and not in_check and m != killers[0] and m != killers[1]
                         and not board.is_check()):
-                    reduction = 2 if (searched >= 8 and depth >= 5) else 1
+                    reduction = 1
                 # --- PVS: PRINCIPAL VARIATION SEARCH ---
                 # With good ordering the first move is usually the best. For every
                 # other move we only ask "is it better than alpha?" using a null
