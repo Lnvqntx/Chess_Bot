@@ -449,6 +449,7 @@ def score_from_tt(score, ply):
 # Search features. v4 added them one at a time, each tested against the version
 # before it (results in PLAN.md). A feature that did not win is switched off here.
 # ---------------------------------------------------------------------------
+USE_PVS = False         # principal variation search
 USE_NULL_MOVE = False   # null-move pruning
 USE_LMR = False         # late move reductions
 USE_ASPIRATION = False  # aspiration windows at the root
@@ -490,13 +491,16 @@ class Searcher:
         self.game_keys = set()    # keys of the positions played so far in this game (see set_game)
         self.path = []            # keys of the positions on the line being searched
         self.root_depth = 1       # depth of the current iteration
-        self.null_ok = False      # null-move pruning allowed under these rules (set in get_move)
+        self.null_ok = False      # null-move pruning allowed under these rules (set in set_game)
         self.prune_ok = False     # futility / delta pruning allowed under these rules
 
     def set_game(self, board):
-        """Remember the keys of the game's earlier positions, for repetition checks.
+        """Get ready to search `board`. Remember the keys of the game's earlier positions, for repetition checks.
         Like python-chess's is_repetition(), go back only to the last irreversible
         move (capture, pawn move, ...): older positions can never come back."""
+        # Which pruning is sensible under these rules (see NULL_MOVE_VARIANTS).
+        self.null_ok = board.uci_variant in NULL_MOVE_VARIANTS and null_move_works(board)
+        self.prune_ok = board.uci_variant in PRUNING_VARIANTS
         b = board.copy()
         self.game_keys.add(hash(b._transposition_key()))       # the current (root) position
         while b.move_stack:
@@ -623,7 +627,9 @@ class Searcher:
         # A PV ("principal variation") node has an open window: its exact score matters.
         # In PVS almost every other node is searched with a null window (beta = alpha + 1),
         # where we only need to know "better than alpha or not".
-        pv_node = beta - alpha > 1
+        # (Without PVS there are no null windows, so every node is treated as a
+        # non-PV node and may be pruned.)
+        pv_node = USE_PVS and beta - alpha > 1
         # Draws by the 50-move rule, or by repetition: inside the search a single
         # repetition already counts as a draw (if repeating is good for one side, it
         # can repeat again). A position repeats if its key is one we saw earlier in
@@ -752,11 +758,18 @@ class Searcher:
                 # window (alpha, alpha + 1), which is much cheaper than a full search.
                 # If the answer is yes (score > alpha), the move may really be better,
                 # so it is searched again with the full window to get its exact score.
-                score = -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
-                if reduction and score > alpha:
-                    score = -self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1)
-                if alpha < score < beta:
-                    score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                if USE_PVS:
+                    score = -self.negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
+                    if reduction and score > alpha:
+                        score = -self.negamax(board, depth - 1, -alpha - 1, -alpha, ply + 1)
+                    if alpha < score < beta:
+                        score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+                else:
+                    # Plain alpha-beta: every move gets the full window; a reduced
+                    # move that beats alpha is searched again at full depth.
+                    score = -self.negamax(board, depth - 1 - reduction, -beta, -alpha, ply + 1)
+                    if reduction and score > alpha:
+                        score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             board.pop()
             searched += 1
             if score > best:
@@ -797,7 +810,7 @@ class Searcher:
             a = max(alpha, best)
             board.push(m)
             try:
-                if i == 0:
+                if i == 0 or not USE_PVS:
                     score = -self.negamax(board, depth - 1, -beta, -a, 1)
                 else:
                     score = -self.negamax(board, depth - 1, -a - 1, -a, 1)
@@ -880,8 +893,6 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
         s = Searcher()
         s.deadline = start + budget
         s.set_game(board)
-        s.null_ok = board.uci_variant in NULL_MOVE_VARIANTS and null_move_works(board)
-        s.prune_ok = board.uci_variant in PRUNING_VARIANTS
         ordered = s.order(board, moves, 0)
         best_move = ordered[0]
         depth = 1
