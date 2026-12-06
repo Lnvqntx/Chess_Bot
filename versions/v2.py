@@ -1,0 +1,514 @@
+"""
+Chessbot League 2026 - our bot (v2).
+
+How it thinks, in one paragraph:
+  get_move() runs ITERATIVE DEEPENING: it searches 1 move deep, then 2, then 3 ...
+  until the time budget is used up, always remembering the best move of the last
+  finished search. Each search is NEGAMAX with ALPHA-BETA PRUNING (minimax that
+  skips lines that cannot change the result). At the end of each line, a
+  QUIESCENCE SEARCH keeps playing captures until the position is quiet, so the bot
+  does not misjudge a position in the middle of an exchange. Positions are scored
+  by EVALUATE(): material + piece-square tables, blended between middlegame and
+  endgame values by how much material is left (a "tapered" evaluation).
+
+New in v2 (search deeper in the same time; the evaluation is unchanged):
+  * a TRANSPOSITION TABLE remembers results for positions already searched;
+  * MOVE ORDERING: the table's best move first, then captures (MVV-LVA),
+    killer moves, then quiet moves by their HISTORY score;
+  * TIME MANAGEMENT: a new depth is started only if it is likely to get far enough,
+    and an unfinished depth can still change the move if it already found a better one;
+  * SPEED-UPS: a faster evaluate(), faster move ordering and our own repetition check.
+  (A check extension was tried as well; it scored worse in testing, so it is not used.)
+
+Rules are never hard-coded: legal moves, checks and game endings all come from
+python-chess, so the bot keeps working if the finals change the rules.
+"""
+
+import gc
+import time
+
+import chess
+from chess import BB_SQUARES
+
+# ---------------------------------------------------------------------------
+# Evaluation
+# ---------------------------------------------------------------------------
+PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 1, 2, 3, 4, 5, 6
+
+# Piece values (centipawns), middlegame / endgame.
+MG_VALUE = [0, 82, 337, 365, 477, 1025, 0]
+EG_VALUE = [0, 94, 281, 297, 512, 936, 0]
+
+# How much each piece counts towards "middlegame-ness" (24 = all pieces on board).
+PHASE_WEIGHT = [0, 0, 1, 1, 2, 4, 0]
+MAX_PHASE = 24
+
+MATE = 100000
+MATE_BOUND = MATE - 1000          # scores above this mean "forced mate found"
+INF = 10 * MATE
+
+
+def _centre(sq):
+    """0 on the edge ... 3 in the four centre squares."""
+    f, r = chess.square_file(sq), chess.square_rank(sq)
+    return min(f, 7 - f, r, 7 - r)
+
+
+def _build_tables():
+    """
+    Piece-square tables, computed from simple rules instead of typed-in numbers.
+    Written from White's point of view (rank 0 = White's back rank).
+    Returns MG[piece][sq], EG[piece][sq] bonuses.
+    """
+    mg = [[0] * 64 for _ in range(7)]
+    eg = [[0] * 64 for _ in range(7)]
+    for sq in range(64):
+        f, r = chess.square_file(sq), chess.square_rank(sq)
+        c = _centre(sq)
+        centre_files = 3 - min(f, 7 - f)            # 0 on a/h file ... 3 on d/e file
+
+        # Pawns: advance them, especially in the centre; in the endgame, pushing is everything.
+        if 1 <= r <= 6:
+            mg[PAWN][sq] = (r - 1) * 6 + (centre_files * 5 if 2 <= r <= 4 else 0)
+            if r == 1 and centre_files == 3:
+                mg[PAWN][sq] -= 10                    # don't leave d/e pawns at home
+            eg[PAWN][sq] = (r - 1) * (r - 1) * 4
+        # Knights love the centre, hate the rim.
+        mg[KNIGHT][sq] = c * 12 - 20 + (6 if r >= 4 else 0)
+        eg[KNIGHT][sq] = c * 8 - 15
+        # Bishops: mild centralisation, avoid corners.
+        mg[BISHOP][sq] = c * 6 - 8 + (4 if r == 1 or r == 4 else 0)
+        eg[BISHOP][sq] = c * 5 - 8
+        # Rooks: 7th rank, central files a little.
+        mg[ROOK][sq] = (15 if r == 6 else 0) + (centre_files * 3 if r == 0 else 0)
+        eg[ROOK][sq] = (10 if r == 6 else 0)
+        # Queen: slight centralisation, don't rush forward early.
+        mg[QUEEN][sq] = c * 3 - (8 if r >= 5 else 0)
+        eg[QUEEN][sq] = c * 6 - 8
+        # King: hide on the back rank, near a corner, in the middlegame;
+        # walk to the centre in the endgame.
+        mg[KING][sq] = (20 - (3 - min(f, 7 - f)) * 10 if r == 0 else -15 * r - 10)
+        eg[KING][sq] = c * 12 - 20
+    return mg, eg
+
+
+def _colour_tables():
+    """Final tables per colour, with piece values baked in: T[colour][piece][sq]."""
+    mg, eg = _build_tables()
+    MG = [[[0] * 64 for _ in range(7)] for _ in range(2)]
+    EG = [[[0] * 64 for _ in range(7)] for _ in range(2)]
+    for p in range(1, 7):
+        for sq in range(64):
+            MG[chess.WHITE][p][sq] = MG_VALUE[p] + mg[p][sq]
+            EG[chess.WHITE][p][sq] = EG_VALUE[p] + eg[p][sq]
+            MG[chess.BLACK][p][sq] = MG_VALUE[p] + mg[p][chess.square_mirror(sq)]
+            EG[chess.BLACK][p][sq] = EG_VALUE[p] + eg[p][chess.square_mirror(sq)]
+    return MG, EG
+
+
+MG_TABLE, EG_TABLE = _colour_tables()
+
+# Speed trick: the final score is (mg * phase + eg * (24 - phase)) / 24, and that blend
+# can be done square by square. So for every phase 0..24 we pre-blend the two tables:
+#   BLEND[phase][colour][piece][sq] = MG * phase + EG * (24 - phase)
+# Then evaluate() needs one table lookup per piece instead of two, with exactly the
+# same result. (25 * 2 * 7 * 64 = 22,400 numbers, built once at start-up.)
+BLEND = [[[[MG_TABLE[c][p][sq] * ph + EG_TABLE[c][p][sq] * (MAX_PHASE - ph) for sq in range(64)]
+           for p in range(7)] for c in range(2)] for ph in range(MAX_PHASE + 1)]
+BISHOP_PAIR = [30 * ph + 50 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]   # mg 30, eg 50
+
+
+def evaluate(board):
+    """Score of the position from the side to move's point of view (centipawns)."""
+    pawns, knights, bishops = board.pawns, board.knights, board.bishops
+    rooks, queens, kings = board.rooks, board.queens, board.kings
+    # Game phase: 24 with all pieces on the board, 0 with only kings and pawns.
+    phase = (PHASE_WEIGHT[KNIGHT] * knights.bit_count() + PHASE_WEIGHT[BISHOP] * bishops.bit_count()
+             + PHASE_WEIGHT[ROOK] * rooks.bit_count() + PHASE_WEIGHT[QUEEN] * queens.bit_count())
+    if phase > MAX_PHASE:
+        phase = MAX_PHASE
+    table_w = BLEND[phase][chess.WHITE]
+    table_b = BLEND[phase][chess.BLACK]
+    occ_w = board.occupied_co[chess.WHITE]
+    occ_b = board.occupied_co[chess.BLACK]
+    score = 0
+    for p, bb in ((PAWN, pawns), (KNIGHT, knights), (BISHOP, bishops),
+                  (ROOK, rooks), (QUEEN, queens), (KING, kings)):
+        # Walk over the set bits of each bitboard: lowest bit = bb & -bb,
+        # its square = bit_length() - 1, then clear it.
+        w = bb & occ_w
+        if w:
+            t = table_w[p]
+            while w:
+                low = w & -w
+                score += t[low.bit_length() - 1]
+                w ^= low
+        b = bb & occ_b
+        if b:
+            t = table_b[p]
+            while b:
+                low = b & -b
+                score -= t[low.bit_length() - 1]
+                b ^= low
+    # Bishop pair.
+    if (bishops & occ_w).bit_count() >= 2:
+        score += BISHOP_PAIR[phase]
+    if (bishops & occ_b).bit_count() >= 2:
+        score -= BISHOP_PAIR[phase]
+    score //= MAX_PHASE
+    return score if board.turn == chess.WHITE else -score
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+class OutOfTime(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Transposition table (TT)
+# ---------------------------------------------------------------------------
+# The same position is often reached by different move orders ("transpositions"),
+# and iterative deepening searches the same positions again at every depth.
+# The TT remembers what we already found out about a position, so we don't search
+# it twice. Key: a hash of python-chess's _transposition_key() (pieces, side to
+# move, castling rights, en-passant square; also pockets / check counts in variants).
+# Value: (depth, bound, score, best_move as an int, see move_to_int).
+#   EXACT: the true score (searched with an open window)
+#   LOWER: score is at least this (a beta cut-off happened)
+#   UPPER: score is at most this (no move raised alpha)
+# It is a module-level global, so it survives between moves of the same game.
+EXACT, LOWER, UPPER = 0, 1, 2
+TT = {}
+TT_MAX_ENTRIES = 400_000      # ~120 MB (measured); the table is emptied when it gets this big
+_tt_variant = None            # which rule variant the table belongs to
+
+
+def move_to_int(m):
+    """Store moves in the TT as plain ints, not Move objects. A tuple of ints is
+    ignored by Python's garbage collector; with Move objects inside, the collector
+    had to walk the whole table now and then, which paused the search for up to
+    0.2 s (enough to lose on time). It also uses less memory."""
+    return m.from_square | (m.to_square << 6) | ((m.promotion or 0) << 12) | ((m.drop or 0) << 15)
+
+
+def int_to_move(code):
+    return chess.Move(code & 63, (code >> 6) & 63, (code >> 12) & 7 or None, (code >> 15) & 7 or None)
+
+
+def score_to_tt(score, ply):
+    """Mate scores count plies from the ROOT. In the table they must count from this
+    position instead (it can be reached at a different ply later), so remove the ply."""
+    if score > MATE_BOUND:
+        return score + ply
+    if score < -MATE_BOUND:
+        return score - ply
+    return score
+
+
+def score_from_tt(score, ply):
+    """Inverse of score_to_tt: turn 'mate in N from here' back into 'mate in N + ply from root'."""
+    if score > MATE_BOUND:
+        return score - ply
+    if score < -MATE_BOUND:
+        return score + ply
+    return score
+
+
+# Most-valuable-victim / least-valuable-attacker ordering values.
+ORDER_VALUE = [0, 1, 3, 3, 5, 9, 20]
+
+
+class Searcher:
+    def __init__(self):
+        self.nodes = 0
+        self.deadline = 0.0
+        self.killers = [[None, None] for _ in range(128)]
+        # history[colour][from * 64 + to]: bonus for quiet moves that caused cut-offs
+        self.history = [[0] * 4096, [0] * 4096]
+        self.game_keys = set()    # keys of the positions played so far in this game (see set_game)
+        self.path = []            # keys of the positions on the line being searched
+
+    def set_game(self, board):
+        """Remember the keys of the game's earlier positions, for repetition checks.
+        Like python-chess's is_repetition(), go back only to the last irreversible
+        move (capture, pawn move, ...): older positions can never come back."""
+        b = board.copy()
+        self.game_keys.add(hash(b._transposition_key()))       # the current (root) position
+        while b.move_stack:
+            m = b.pop()
+            if b.is_irreversible(m):
+                break
+            self.game_keys.add(hash(b._transposition_key()))
+
+    def check_time(self):
+        self.nodes += 1
+        if (self.nodes & 63) == 0 and time.perf_counter() > self.deadline:
+            raise OutOfTime
+
+    # -- game-over handling, delegated to python-chess so rule changes just work --
+    def terminal_score(self, board, ply):
+        outcome = board.outcome()
+        if outcome is None or outcome.winner is None:
+            return 0
+        return (MATE - ply) if outcome.winner == board.turn else -(MATE - ply)
+
+    def order(self, board, moves, ply, first=None):
+        """
+        Sort moves so the most promising come first; alpha-beta prunes far more
+        when the best move is searched early. Priority (higher key = earlier):
+          1. `first`: the best move the transposition table remembers for this position
+          2. promotions, then captures by MVV-LVA (most valuable victim, least valuable attacker)
+          3. killer moves: quiet moves that caused a cut-off at the same ply elsewhere
+          4. other quiet moves, by their history score (how often they caused cut-offs)
+        """
+        killer1, killer2 = self.killers[ply] if ply < 128 else (None, None)
+        history = self.history[board.turn]
+        them = board.occupied_co[not board.turn]
+        ep_square = board.ep_square
+        piece_type_at = board.piece_type_at
+        keys = []
+        for m in moves:
+            if m == first:
+                keys.append(10_000_000)
+                continue
+            to = m.to_square
+            k = 0
+            if m.promotion:
+                k = 8_000_000 + ORDER_VALUE[m.promotion] * 10
+            # Same test as board.is_capture(m), done inline because this is a hot loop.
+            if BB_SQUARES[to] & them or (to == ep_square and board.is_en_passant(m)):
+                victim = piece_type_at(to) or PAWN                  # en passant -> pawn
+                attacker = piece_type_at(m.from_square) or PAWN
+                k += 1_000_000 + ORDER_VALUE[victim] * 10 - ORDER_VALUE[attacker]
+            elif m == killer1 or m == killer2:
+                k += 500_000
+            else:
+                k += history[m.from_square * 64 + to]
+            keys.append(k)
+        # Stable sort by key, best first (equal keys keep generation order).
+        idx = sorted(range(len(moves)), key=keys.__getitem__, reverse=True)
+        return [moves[i] for i in idx]
+
+    def remember_cutoff(self, board, m, depth, ply):
+        """A quiet move refuted the opponent's last move: remember it as a killer
+        for this ply and raise its history score (deeper searches count more)."""
+        if ply < 128:
+            k = self.killers[ply]
+            if k[0] != m:
+                k[1] = k[0]
+                k[0] = m
+        h = self.history[board.turn]
+        i = m.from_square * 64 + m.to_square
+        h[i] += depth * depth
+        if h[i] > 400_000:                       # keep below the killer bonus
+            for j in range(4096):
+                h[j] //= 2
+
+    def quiesce(self, board, alpha, beta, ply, qdepth):
+        self.check_time()
+        if board.is_variant_end():
+            return self.terminal_score(board, ply)
+        in_check = board.is_check()
+        if in_check:
+            moves = list(board.legal_moves)        # must answer the check
+            if not moves:
+                return self.terminal_score(board, ply)
+            best = -INF
+        else:
+            stand = evaluate(board)
+            if stand >= beta or qdepth <= 0:
+                return stand
+            if stand > alpha:
+                alpha = stand
+            best = stand
+            moves = list(board.generate_legal_captures())
+            if not moves:
+                if not any(True for _ in board.legal_moves):
+                    return self.terminal_score(board, ply)   # stalemate (or a variant ending)
+                return stand
+        if qdepth <= 0:
+            return evaluate(board)
+        for m in self.order(board, moves, ply):
+            board.push(m)
+            score = -self.quiesce(board, -beta, -alpha, ply + 1, qdepth - 1)
+            board.pop()
+            if score > best:
+                best = score
+                if score > alpha:
+                    alpha = score
+                    if score >= beta:
+                        break
+        return best
+
+    def negamax(self, board, depth, alpha, beta, ply):
+        self.check_time()
+        # Draws by the 50-move rule, or by repetition: inside the search a single
+        # repetition already counts as a draw (if repeating is good for one side, it
+        # can repeat again). A position repeats if its key is one we saw earlier in
+        # the game (self.game_keys) or earlier on the line we are searching (self.path).
+        # This replaces board.is_repetition(2), which re-scans the whole game every call.
+        key = None
+        if ply > 0:
+            if board.halfmove_clock >= 100:
+                return 0
+            if board.halfmove_clock >= 4:
+                key = hash(board._transposition_key())
+                if key in self.game_keys or key in self.path:
+                    return 0
+        if board.is_variant_end():
+            return self.terminal_score(board, ply)
+        if depth <= 0:
+            # Quiescence handles checkmate itself when in check; otherwise check
+            # for stalemate here (no legal move at all).
+            if not board.is_check() and not any(True for _ in board.legal_moves):
+                return self.terminal_score(board, ply)
+            return self.quiesce(board, alpha, beta, ply, 8)
+
+        # --- Transposition table probe ---
+        if key is None:
+            key = hash(board._transposition_key())
+        entry = TT.get(key)
+        tt_move = None
+        if entry is not None:
+            e_depth, e_bound, e_score, tt_code = entry
+            if tt_code is not None:
+                tt_move = int_to_move(tt_code)
+            if e_depth >= depth:
+                # The stored result came from a search at least as deep as this one: reuse it.
+                e_score = score_from_tt(e_score, ply)
+                if e_bound == EXACT:
+                    return e_score
+                if e_bound == LOWER and e_score >= beta:
+                    return e_score
+                if e_bound == UPPER and e_score <= alpha:
+                    return e_score
+
+        moves = list(board.legal_moves)
+        if not moves:
+            return self.terminal_score(board, ply)
+
+        alpha_orig = alpha
+        best = -INF
+        best_move = None
+        self.path.append(key)                    # this position is now on the searched line
+        for m in self.order(board, moves, ply, tt_move):
+            board.push(m)
+            score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            board.pop()
+            if score > best:
+                best = score
+                best_move = m
+                if score > alpha:
+                    alpha = score
+                    if score >= beta:
+                        if not board.is_capture(m):
+                            self.remember_cutoff(board, m, depth, ply)
+                        break
+        self.path.pop()
+
+        # --- Transposition table store ---
+        if best >= beta:
+            bound = LOWER
+        elif best > alpha_orig:
+            bound = EXACT
+        else:
+            bound = UPPER
+        TT[key] = (depth, bound, score_to_tt(best, ply), move_to_int(best_move))
+        return best
+
+    def root(self, board, depth, moves, alpha=-INF, beta=INF):
+        """Search every root move; returns (best_score, moves sorted best-first).
+        While it runs, self.root_best holds the best move this iteration has fully
+        searched so far, so an iteration cut off by the clock is not wasted."""
+        self.path = []
+        self.root_best = None
+        scored = []
+        best = -INF
+        for m in moves:
+            board.push(m)
+            try:
+                score = -self.negamax(board, depth - 1, -beta, -max(alpha, best), 1)
+            finally:
+                board.pop()
+            scored.append((score, m))
+            if score > best:
+                best = score
+                self.root_best = m
+        scored.sort(key=lambda x: -x[0])
+        return best, [m for _, m in scored]
+
+
+# Start a new depth only if this fraction of its predicted time still fits in the budget.
+TIME_START_FRACTION = 0.5
+
+LAST_INFO = {}   # depth / nodes of the last search, for our testing tools only
+
+
+def get_move(board: chess.Board, time_limit: float) -> chess.Move:
+    start = time.perf_counter()
+    moves = list(board.legal_moves)
+    if len(moves) == 1:
+        return moves[0]
+    best_move = moves[0]
+    stack_size = len(board.move_stack)
+    try:
+        # Empty the TT if the rules changed (the same key can mean a different game
+        # under other rules) or if it has grown too big for the memory limit.
+        global _tt_variant
+        variant = (type(board), board.uci_variant)
+        if variant != _tt_variant or len(TT) > TT_MAX_ENTRIES:
+            TT.clear()
+            _tt_variant = variant
+        # Hard stop well inside the limit (the arena PC may be slower than ours).
+        budget = max(0.02, min(time_limit * 0.7, time_limit - 0.08))
+        s = Searcher()
+        s.deadline = start + budget
+        s.set_game(board)
+        ordered = s.order(board, moves, 0)
+        best_move = ordered[0]
+        depth = 1
+        prev_iter_time = 0.0
+        while depth < 64:
+            iter_start = time.perf_counter()
+            try:
+                score, ordered = s.root(board, depth, ordered)
+            except OutOfTime:
+                # The clock ran out in the middle of this depth. The previous best move is
+                # always searched first, and a later move only replaces root_best if it
+                # scored better at this greater depth. So root_best is never worse than
+                # the previous best: play it (often it is the same move).
+                if s.root_best is not None:
+                    best_move = s.root_best
+                break
+            best_move = ordered[0]
+            LAST_INFO.update(depth=depth, nodes=s.nodes)
+            if abs(score) > MATE_BOUND:          # forced mate found, no need to look deeper
+                break
+            # Should we start the next depth? Each depth takes a few times longer than
+            # the one before ("growth"; measured from the last two depths). Start it only
+            # if we expect to at least finish searching the first (best) root move,
+            # which takes about half of the whole iteration.
+            now = time.perf_counter()
+            iter_time = now - iter_start
+            growth = 4.0
+            if prev_iter_time > 0.001:
+                growth = min(8.0, max(2.0, iter_time / prev_iter_time))
+            if (now - start) + iter_time * growth * TIME_START_FRACTION > budget:
+                break
+            prev_iter_time = iter_time
+            depth += 1
+    except Exception:
+        pass                                     # never crash: fall back to the best move so far
+    # A search interrupted by the clock leaves its moves on the board: take them back.
+    try:
+        while len(board.move_stack) > stack_size:
+            board.pop()
+        # Tell Python's garbage collector that everything alive now (mainly the big
+        # TT) is permanent, so its periodic full scans don't pause the next search.
+        gc.freeze()
+    except Exception:
+        pass
+    return best_move
+
