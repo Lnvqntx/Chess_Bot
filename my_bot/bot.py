@@ -11,6 +11,15 @@ How it thinks, in one paragraph:
   by EVALUATE(): material + piece-square tables, blended between middlegame and
   endgame values by how much material is left (a "tapered" evaluation).
 
+New in v2 (search deeper in the same time; the evaluation is unchanged):
+  * a TRANSPOSITION TABLE remembers results for positions already searched;
+  * MOVE ORDERING: the table's best move first, then captures (MVV-LVA),
+    killer moves, then quiet moves by their HISTORY score;
+  * TIME MANAGEMENT: a new depth is started only if it is likely to get far enough,
+    and an unfinished depth can still change the move if it already found a better one;
+  * SPEED-UPS: a faster evaluate(), faster move ordering and our own repetition check.
+  (A check extension was tried as well; it scored worse in testing, so it is not used.)
+
 Rules are never hard-coded: legal moves, checks and game endings all come from
 python-chess, so the bot keeps working if the finals change the rules.
 """
@@ -443,13 +452,15 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
     if len(moves) == 1:
         return moves[0]
     best_move = moves[0]
-    global _tt_variant
-    variant = (type(board), board.uci_variant)
-    if variant != _tt_variant or len(TT) > TT_MAX_ENTRIES:
-        TT.clear()                       # new rules (same key can mean a different game) or too big
-        _tt_variant = variant
     stack_size = len(board.move_stack)
     try:
+        # Empty the TT if the rules changed (the same key can mean a different game
+        # under other rules) or if it has grown too big for the memory limit.
+        global _tt_variant
+        variant = (type(board), board.uci_variant)
+        if variant != _tt_variant or len(TT) > TT_MAX_ENTRIES:
+            TT.clear()
+            _tt_variant = variant
         # Hard stop well inside the limit (the arena PC may be slower than ours).
         budget = max(0.02, min(time_limit * 0.7, time_limit - 0.08))
         s = Searcher()
@@ -465,8 +476,9 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
                 score, ordered = s.root(board, depth, ordered)
             except OutOfTime:
                 # The clock ran out in the middle of this depth. The previous best move is
-                # always searched first, so if root_best is a different move, it scored
-                # better than the previous best at this greater depth: play it.
+                # always searched first, and a later move only replaces root_best if it
+                # scored better at this greater depth. So root_best is never worse than
+                # the previous best: play it (often it is the same move).
                 if s.root_best is not None:
                     best_move = s.root_best
                 break
