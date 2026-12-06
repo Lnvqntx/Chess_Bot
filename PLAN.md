@@ -14,7 +14,7 @@
 |---|---|---|---|
 | Sun 6 | **v1** ✅ | Iterative deepening, alpha-beta, quiescence, MVV-LVA + killers, tapered piece-square tables, safe timing | Beats level 2 12–0 ✅, passes validate ✅ |
 | Mon 7 | **v2** ✅ | Transposition table (Zobrist key), TT move first, history heuristic, check extension, profile and speed up evaluation and ordering | v2 > v1 over 50+ games |
-| Tue 8 | v3 | Evaluation: pawn structure (doubled, isolated, passed), king safety (pawn shield, attackers), mobility (cheap), rooks on open files, tune PSTs | v3 > v2; test vs Stockfish 1320/1500 on the Mac |
+| Tue 8 | **v3** ✅ | Evaluation: pawn structure (doubled, isolated, passed), king safety (pawn shield, attackers), mobility (cheap), rooks on open files, tune PSTs | v3 > v2; test vs Stockfish 1320/1500 on the Mac |
 | Wed 9 | v4 | PVS, null-move pruning, late move reductions, aspiration windows, delta pruning in quiescence | v4 > v3 at 0.25 s and 0.5 s |
 | Thu 10 | freeze | Hundreds of games, a slow-machine test (`--time 0.15`), memory check, all variants, README. **Code freeze** | 0 timeouts or crashes, validate passes |
 | Fri 11 | submit | Final validate, read through the code, submit | ✅ |
@@ -28,6 +28,7 @@ python tools/match.py --a my_bot --b stockfish1500 --pairs 5          # needs `b
 python tools/match.py --a my_bot --b level2 --pairs 3 --variant atomic
 python tools/match.py --a my_bot --b level2 --pairs 5 --time 0.15     # simulate a slower arena PC
 python play_local.py --vs human                                       # play it yourself
+python tools/bench.py versions/v2.py my_bot --depth 4                  # evals/s and nodes/s on fixed positions
 python make_submission.py                                             # build + validate the zip
 ```
 
@@ -56,6 +57,19 @@ python make_submission.py                                             # build + 
 | 6 Dec | v2 | v1 at 0.5 s | 10 | +8 -2 (80%) | max 0.361 s, 0 timeouts |
 | 6 Dec | v2 | level2 in threecheck / atomic / kingofthehill / crazyhouse | 4 each | 4–0 each | no crashes |
 | 6 Dec | v2 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 133 MB | TT reached its 400k-entry cap |
+| 6 Dec | v3 step 1: pawn structure (passed by rank, doubled, isolated; pawn cache) | v2 | 50 | +24 =12 -14 (60%) | kept; −2.5% nodes/s |
+| 6 Dec | v3 step 2: + king safety (pawn shield, attackers on king zone; middlegame only) | step 1 | 50 | +26 =11 -13 (63%) | kept; −16% nodes/s |
+| 6 Dec | v3 step 3: + rooks on open / half-open files (7th rank already in PSTs) | step 2 | 50 | +21 =11 -18 (53%) | kept (just over the 52% bar); −4% nodes/s; one move at 0.224 s |
+| 6 Dec | v3 step 4: + mobility (N, B, R, Q; attacks shared with king safety) | step 3 | 50 | +20 =7 -23 (47%) | **dropped**; −14% nodes/s; 1 timeout (0.30 s, 2 games in parallel; not reproduced in 500 moves in-process) |
+| 6 Dec | v3 step 5: time budget, hard stop 75% (was 70%), start next depth at 0.4 (was 0.5) | step 3 | 50 | +27 =9 -14 (63%) | kept; avg 0.146 s/move, max 0.194 s; level2 at 0.12 s 10–0, max 0.071 s |
+| 6 Dec | **v3** (steps 1+2+3+5) | v2 | 50 | +27 =12 -11 (66%) | 0.25 s, avg 0.144 s/move, max 0.200 s, 0 timeouts |
+| 6 Dec | v3 / v2 (seed 808) | Stockfish 1500 | 12 each | v3 +5 =2 -5 (50%), v2 +10 =1 -1 (88%) | 1 game at a time; small sample, see next row |
+| 6 Dec | v3 / v2 (seed 4242) | Stockfish 1500 | 24 each | v3 +21 =0 -3 (88%), v2 +13 =3 -8 (60%) | 1 game at a time; over 36 games: v3 75%, v2 69% |
+| 6 Dec | v3 / v2 (seed 808) | Stockfish 2100 | 12 each | v3 +5 =0 -7 (42%), v2 +3 =0 -9 (25%) | 1 game at a time |
+| 6 Dec | v3 | level2, 0.12 s (slow-PC sim) | 10 | 10–0 | max 0.063 s, 0 timeouts |
+| 6 Dec | v3 | v2 at 0.5 s / 1.0 s | 10 each | +4 =2 -4 (50%) / +4 =3 -3 (55%) | max 0.383 s / 0.762 s, 0 timeouts; small samples |
+| 6 Dec | v3 | level2 in threecheck / atomic / kingofthehill / crazyhouse | 4 each | 4–0 each | no crashes |
+| 6 Dec | v3 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 116 MB | TT reached its cap once; pawn cache < 20k entries |
 
 Notes: v1 only uses ~0.14 s of the 0.25 s limit (max 0.176 s). There's room to think longer safely (v2).
 
@@ -65,3 +79,9 @@ Notes on v2:
 - A garbage-collection pause of up to 0.2 s was found (TT entries held Move objects). Fixed by storing moves as ints and calling `gc.freeze()` after each move; pauses are now < 30 ms.
 - Max think times above 0.2 s only appeared with 3 parallel games plus Stockfish on 4 cores (the referee's own threads were delayed). With 1 game at a time: max 0.176 s.
 - Check extension did not help at our depth (3–4 ply). Maybe retry in v4 together with null-move pruning / LMR, which free up depth.
+
+Notes on v3:
+- Speed (tools/bench.py, 40 fixed positions, depth 4): evaluate() 272k → 103k calls/s, search 57k → 43k nodes/s (−24%). The better evaluation more than pays for it.
+- Steps were tested 1 match at a time with 2 games in parallel; Stockfish matches 1 game at a time. All on Python 3.11 (arena version).
+- The edge over v2 at 0.5 s and 1.0 s looked smaller (50%, 55% over 10 games). Worth a bigger sample on Thursday.
+- Mobility may be worth retrying once v4's pruning gives more depth, or in a cheaper form (knights and bishops only).

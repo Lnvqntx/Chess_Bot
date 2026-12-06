@@ -1,5 +1,5 @@
 """
-Chessbot League 2026 - our bot (v2).
+Chessbot League 2026 - our bot (v3).
 
 How it thinks, in one paragraph:
   get_move() runs ITERATIVE DEEPENING: it searches 1 move deep, then 2, then 3 ...
@@ -9,7 +9,8 @@ How it thinks, in one paragraph:
   QUIESCENCE SEARCH keeps playing captures until the position is quiet, so the bot
   does not misjudge a position in the middle of an exchange. Positions are scored
   by EVALUATE(): material + piece-square tables, blended between middlegame and
-  endgame values by how much material is left (a "tapered" evaluation).
+  endgame values by how much material is left (a "tapered" evaluation), plus pawn
+  structure, king safety and rook placement.
 
 New in v2 (search deeper in the same time; the evaluation is unchanged):
   * a TRANSPOSITION TABLE remembers results for positions already searched;
@@ -19,6 +20,16 @@ New in v2 (search deeper in the same time; the evaluation is unchanged):
     and an unfinished depth can still change the move if it already found a better one;
   * SPEED-UPS: a faster evaluate(), faster move ordering and our own repetition check.
   (A check extension was tried as well; it scored worse in testing, so it is not used.)
+
+New in v3 (a better evaluation; the search is the same as v2):
+  * PAWN STRUCTURE: passed pawns (bonus by rank, bigger in the endgame), doubled
+    and isolated pawns; cached by pawn bitboards because pawns rarely move;
+  * KING SAFETY (middlegame only): pawn shield in front of the king, and a penalty
+    for enemy pieces attacking the squares around the king;
+  * ROOKS on open and half-open files;
+  * TIME: the hard stop is now 75% of the limit (was 70%), and a new depth is
+    started a bit more often.
+  (Mobility was tried as well; it cost 14% of the speed and scored 47%, so it is not used.)
 
 Rules are never hard-coded: legal moves, checks and game endings all come from
 python-chess, so the bot keeps working if the finals change the rules.
@@ -118,6 +129,208 @@ BLEND = [[[[MG_TABLE[c][p][sq] * ph + EG_TABLE[c][p][sq] * (MAX_PHASE - ph) for 
 BISHOP_PAIR = [30 * ph + 50 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]   # mg 30, eg 50
 
 
+# ---------------------------------------------------------------------------
+# Pawn structure (new in v3)
+# ---------------------------------------------------------------------------
+# All values are our own choices (centipawns), (middlegame, endgame):
+#   * PASSED pawn (no enemy pawn in front of it on its own or a neighbouring file,
+#     so no pawn can stop it): bonus grows with how far it has advanced, and is
+#     bigger in the endgame, where there are fewer pieces left to stop it.
+#     Indexed by the rank counted from the pawn's own side (0 = own back rank).
+#   * DOUBLED pawns (two on one file): the back one is blocked by its own pawn and
+#     they cannot protect each other.
+#   * ISOLATED pawn (no friendly pawn on either neighbouring file): no pawn can
+#     ever defend it, so pieces have to.
+PASSED_MG = [0, 0, 5, 10, 20, 35, 55, 0]
+PASSED_EG = [0, 0, 10, 20, 35, 60, 90, 0]
+DOUBLED_MG, DOUBLED_EG = 10, 20
+ISOLATED_MG, ISOLATED_EG = 10, 10
+
+FILE_MASK = [chess.BB_FILES[f] for f in range(8)]
+ADJACENT_FILES = [(FILE_MASK[f - 1] if f > 0 else 0) | (FILE_MASK[f + 1] if f < 7 else 0)
+                  for f in range(8)]
+
+
+def _pawn_masks():
+    """For each colour and square: PASSED_MASK = squares in front of the pawn on its
+    own and the neighbouring files (enemy pawns there could block or capture it);
+    FRONT_SPAN = squares in front of it on its own file."""
+    passed = [[0] * 64, [0] * 64]
+    front = [[0] * 64, [0] * 64]
+    for sq in range(64):
+        f, r = chess.square_file(sq), chess.square_rank(sq)
+        ahead_white = 0       # ranks above r (White moves up the board)
+        for rank in range(r + 1, 8):
+            ahead_white |= chess.BB_RANKS[rank]
+        ahead_black = 0       # ranks below r (Black moves down)
+        for rank in range(0, r):
+            ahead_black |= chess.BB_RANKS[rank]
+        for colour, ahead in ((chess.WHITE, ahead_white), (chess.BLACK, ahead_black)):
+            passed[colour][sq] = (FILE_MASK[f] | ADJACENT_FILES[f]) & ahead
+            front[colour][sq] = FILE_MASK[f] & ahead
+    return passed, front
+
+
+PASSED_MASK, FRONT_SPAN = _pawn_masks()
+
+
+def _pawn_side(own, enemy, colour):
+    """(mg, eg) pawn-structure score for one side's pawns."""
+    mg = eg = 0
+    bb = own
+    while bb:
+        low = bb & -bb
+        bb ^= low
+        sq = low.bit_length() - 1
+        f = sq & 7
+        if not own & ADJACENT_FILES[f]:
+            mg -= ISOLATED_MG
+            eg -= ISOLATED_EG
+        # Passed: no enemy pawn ahead on this or a neighbouring file. With doubled
+        # pawns only the front one counts (the back one is blocked by its own pawn).
+        if not enemy & PASSED_MASK[colour][sq] and not own & FRONT_SPAN[colour][sq]:
+            rank = sq >> 3 if colour == chess.WHITE else 7 - (sq >> 3)
+            mg += PASSED_MG[rank]
+            eg += PASSED_EG[rank]
+    for f in range(8):
+        n = (own & FILE_MASK[f]).bit_count()
+        if n > 1:
+            mg -= DOUBLED_MG * (n - 1)
+            eg -= DOUBLED_EG * (n - 1)
+    return mg, eg
+
+
+# Rooks on open files (new in v3, step 3). A rook is strongest on a file with no
+# pawns at all (OPEN: it attacks all the way through) and still good on a file with
+# no pawn of its own (HALF-OPEN: it presses on an enemy pawn). Our own numbers,
+# (middlegame, endgame). Rooks on the 7th rank are already rewarded by the
+# piece-square tables, so there is no separate 7th-rank term.
+ROOK_OPEN = [25 * ph + 10 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]       # mg 25, eg 10
+ROOK_HALF_OPEN = [12 * ph + 6 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]   # mg 12, eg 6
+
+
+def _files_with(pawns):
+    """All squares of every file that has at least one of these pawns."""
+    files = 0
+    for f in range(8):
+        if pawns & FILE_MASK[f]:
+            files |= FILE_MASK[f]
+    return files
+
+
+# Pawns move rarely, so the same pawn structure comes up again and again in a search.
+# Cache its score: key = both sides' pawn bitboards packed into one int (white in the
+# low 64 bits, black above them), value = (mg, eg) from White's point of view, plus
+# the open files, White's half-open files and Black's half-open files (as bitboards
+# of whole files; they depend only on the pawns, so they are cached too).
+PAWN_CACHE = {}
+PAWN_CACHE_MAX = 50_000       # a few MB at most; emptied when full
+
+
+def pawn_structure(white_pawns, black_pawns):
+    key = white_pawns | (black_pawns << 64)
+    entry = PAWN_CACHE.get(key)
+    if entry is None:
+        wmg, weg = _pawn_side(white_pawns, black_pawns, chess.WHITE)
+        bmg, beg = _pawn_side(black_pawns, white_pawns, chess.BLACK)
+        white_files, black_files = _files_with(white_pawns), _files_with(black_pawns)
+        open_files = chess.BB_ALL & ~(white_files | black_files)
+        entry = (wmg - bmg, weg - beg, open_files,
+                 black_files & ~white_files,       # half-open for White
+                 white_files & ~black_files)       # half-open for Black
+        if len(PAWN_CACHE) >= PAWN_CACHE_MAX:
+            PAWN_CACHE.clear()
+        PAWN_CACHE[key] = entry
+    return entry
+
+
+# ---------------------------------------------------------------------------
+# King safety (new in v3; middlegame only)
+# ---------------------------------------------------------------------------
+# Two parts, both our own numbers (centipawns), scaled by the game phase so they
+# fade away as pieces come off (an endgame king should be active, not hidden):
+#   * PAWN SHIELD: own pawns on the three files around the king, one or two ranks
+#     in front of it, keep attackers away.
+#   * ATTACKERS: enemy knights, bishops, rooks and queens that attack the KING ZONE
+#     (the king's square and the squares next to it). Each attacker adds "attack
+#     units" by its type; the total is multiplied by a factor that grows with the
+#     number of attackers, because one piece alone rarely mates, but several do.
+# The masks are built for every square, so this works wherever the king stands
+# (Chess960 castling puts it on different files). With no king (some variants) the
+# term is 0; with several kings, only one of them is looked at.
+SHIELD_NEAR = 12                                     # per pawn 1 rank in front
+SHIELD_FAR = 6                                       # per pawn 2 ranks in front
+ATTACK_UNITS = [0, 0, 2, 2, 3, 5, 0]                 # by piece type: N, B = 2, R = 3, Q = 5
+ATTACK_SCALE = [0, 0, 8, 12, 15, 17, 18, 19, 20]     # by number of attackers (1 alone: 0)
+
+KING_ZONE = [chess.BB_KING_ATTACKS[sq] | chess.BB_SQUARES[sq] for sq in range(64)]
+# Attacks of a bishop / rook on an EMPTY board, a cheap first test ("could it ever
+# reach the zone?") before computing its real, blocked attacks.
+DIAG_RAYS = [chess.BB_DIAG_ATTACKS[sq][0] for sq in range(64)]
+ORTHO_RAYS = [chess.BB_RANK_ATTACKS[sq][0] | chess.BB_FILE_ATTACKS[sq][0] for sq in range(64)]
+DIAG_MASKS, DIAG_ATTACKS = chess.BB_DIAG_MASKS, chess.BB_DIAG_ATTACKS
+RANK_MASKS, RANK_ATTACKS = chess.BB_RANK_MASKS, chess.BB_RANK_ATTACKS
+FILE_MASKS, FILE_ATTACKS = chess.BB_FILE_MASKS, chess.BB_FILE_ATTACKS
+KNIGHT_ATTACKS = chess.BB_KNIGHT_ATTACKS
+
+
+def _shield_masks():
+    """near[colour][king_sq] = squares 1 rank in front of the king, far[...] = 2 ranks
+    in front, on the king's file and its neighbours. Empty past the edge of the board."""
+    near = [[0] * 64, [0] * 64]
+    far = [[0] * 64, [0] * 64]
+    for sq in range(64):
+        f, r = chess.square_file(sq), chess.square_rank(sq)
+        files = FILE_MASK[f] | ADJACENT_FILES[f]
+        for colour, step in ((chess.WHITE, 1), (chess.BLACK, -1)):
+            if 0 <= r + step <= 7:
+                near[colour][sq] = files & chess.BB_RANKS[r + step]
+            if 0 <= r + 2 * step <= 7:
+                far[colour][sq] = files & chess.BB_RANKS[r + 2 * step]
+    return near, far
+
+
+SHIELD_NEAR_MASK, SHIELD_FAR_MASK = _shield_masks()
+
+
+def king_safety(king, own_pawns, colour, knights, diag, ortho, queens, occ):
+    """Middlegame king-safety score of one side (positive = safe).
+    king / own_pawns: that side's king and pawns; knights, diag (bishops + queens),
+    ortho (rooks + queens), queens: the ENEMY's pieces; occ: all pieces.
+    Returns 0 if the side has no king (possible in some variants)."""
+    if not king:
+        return 0
+    ksq = king.bit_length() - 1
+    score = (SHIELD_NEAR * (own_pawns & SHIELD_NEAR_MASK[colour][ksq]).bit_count()
+             + SHIELD_FAR * (own_pawns & SHIELD_FAR_MASK[colour][ksq]).bit_count())
+
+    zone = KING_ZONE[ksq]
+    attackers = units = 0
+    bb = knights
+    while bb:
+        low = bb & -bb
+        bb ^= low
+        if KNIGHT_ATTACKS[low.bit_length() - 1] & zone:
+            attackers += 1
+            units += ATTACK_UNITS[KNIGHT]
+    bb = diag | ortho                  # bishops, rooks and queens
+    while bb:
+        low = bb & -bb
+        bb ^= low
+        sq = low.bit_length() - 1
+        reach = 0
+        if low & diag and DIAG_RAYS[sq] & zone:
+            reach = DIAG_ATTACKS[sq][DIAG_MASKS[sq] & occ]
+        if low & ortho and ORTHO_RAYS[sq] & zone:
+            reach |= RANK_ATTACKS[sq][RANK_MASKS[sq] & occ] | FILE_ATTACKS[sq][FILE_MASKS[sq] & occ]
+        if reach & zone:
+            attackers += 1
+            units += ATTACK_UNITS[QUEEN if low & queens else (BISHOP if low & diag else ROOK)]
+    if attackers > 8:
+        attackers = 8
+    return score - units * ATTACK_SCALE[attackers]
+
+
 def evaluate(board):
     """Score of the position from the side to move's point of view (centipawns)."""
     pawns, knights, bishops = board.pawns, board.knights, board.bishops
@@ -155,6 +368,22 @@ def evaluate(board):
         score += BISHOP_PAIR[phase]
     if (bishops & occ_b).bit_count() >= 2:
         score -= BISHOP_PAIR[phase]
+    # Pawn structure, blended by phase like the tables above.
+    pmg, peg, open_files, half_w, half_b = pawn_structure(pawns & occ_w, pawns & occ_b)
+    score += pmg * phase + peg * (MAX_PHASE - phase)
+    # Rooks on open / half-open files.
+    if rooks:
+        rw, rb = rooks & occ_w, rooks & occ_b
+        score += (ROOK_OPEN[phase] * ((rw & open_files).bit_count() - (rb & open_files).bit_count())
+                  + ROOK_HALF_OPEN[phase] * ((rw & half_w).bit_count() - (rb & half_b).bit_count()))
+    # King safety: middlegame only (its endgame value is 0).
+    if phase:
+        occ = occ_w | occ_b
+        diag, ortho = bishops | queens, rooks | queens
+        score += (king_safety(kings & occ_w, pawns & occ_w, chess.WHITE, knights & occ_b,
+                              diag & occ_b, ortho & occ_b, queens & occ_b, occ)
+                  - king_safety(kings & occ_b, pawns & occ_b, chess.BLACK, knights & occ_w,
+                                diag & occ_w, ortho & occ_w, queens & occ_w, occ)) * phase
     score //= MAX_PHASE
     return score if board.turn == chess.WHITE else -score
 
@@ -441,7 +670,8 @@ class Searcher:
 
 
 # Start a new depth only if this fraction of its predicted time still fits in the budget.
-TIME_START_FRACTION = 0.5
+# (v2 used 0.5; v3 uses 0.4, so a new depth is started a little more often.)
+TIME_START_FRACTION = 0.4
 
 LAST_INFO = {}   # depth / nodes of the last search, for our testing tools only
 
@@ -461,8 +691,9 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
         if variant != _tt_variant or len(TT) > TT_MAX_ENTRIES:
             TT.clear()
             _tt_variant = variant
-        # Hard stop well inside the limit (the arena PC may be slower than ours).
-        budget = max(0.02, min(time_limit * 0.7, time_limit - 0.08))
+        # Hard stop well inside the limit (the arena PC may be slower than ours):
+        # 75% of the limit, and always at least 60 ms before it (at 0.25 s: 0.1875 s).
+        budget = max(0.02, min(time_limit * 0.75, time_limit - 0.06))
         s = Searcher()
         s.deadline = start + budget
         s.set_game(board)
@@ -488,8 +719,9 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
                 break
             # Should we start the next depth? Each depth takes a few times longer than
             # the one before ("growth"; measured from the last two depths). Start it only
-            # if we expect to at least finish searching the first (best) root move,
-            # which takes about half of the whole iteration.
+            # if 40% of its predicted time still fits: enough to search most of the first
+            # (best) root move, which takes about half of the whole iteration. If the clock
+            # stops it early, root_best still lets an improved move be played (see above).
             now = time.perf_counter()
             iter_time = now - iter_start
             growth = 4.0
