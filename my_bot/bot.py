@@ -726,21 +726,25 @@ class Searcher:
         best_move = None
         killers = self.killers[ply] if ply < 128 else (None, None)
         them = board.occupied_co[not board.turn]
+        ep_square = board.ep_square
         searched = 0
         self.path.append(key)                    # this position is now on the searched line
         for m in self.order(board, moves, ply, tt_move):
             # Quiet = not a capture (en passant counts as one) and not a promotion.
-            quiet = not (BB_SQUARES[m.to_square] & them or m.promotion
-                         or board.is_en_passant(m))
+            to = m.to_square
+            quiet = not (BB_SQUARES[to] & them or m.promotion
+                         or (to == ep_square and board.is_en_passant(m)))
             board.push(m)
             if searched == 0:
                 # The first move (usually the TT / best move) gets the full window.
                 score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             else:
-                gives_check = board.is_check()
-                if futile and quiet and not gives_check:
+                # Futility pruning: skip a quiet move unless it gives check.
+                # (board.is_check() after the move = "did this move give check?";
+                # it costs time, so it is only asked when the answer matters.)
+                if futile and quiet and not board.is_check():
                     board.pop()
-                    continue                 # futility pruning: skip this quiet move
+                    continue
                 # --- LATE MOVE REDUCTIONS (LMR) ---
                 # Moves are ordered best-first, so a quiet move that comes late in the
                 # list is rarely the best one. Search it 1-2 plies less deep. If the
@@ -749,8 +753,8 @@ class Searcher:
                 # captures, promotions, checks, killers, or when we are in check.
                 reduction = 0
                 if (USE_LMR and depth >= 3 and searched >= LMR_AFTER and quiet
-                        and not in_check and not gives_check
-                        and m != killers[0] and m != killers[1]):
+                        and not in_check and m != killers[0] and m != killers[1]
+                        and not board.is_check()):
                     reduction = 2 if (searched >= 8 and depth >= 5) else 1
                 # --- PVS: PRINCIPAL VARIATION SEARCH ---
                 # With good ordering the first move is usually the best. For every
