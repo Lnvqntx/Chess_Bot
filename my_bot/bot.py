@@ -15,6 +15,7 @@ Rules are never hard-coded: legal moves, checks and game endings all come from
 python-chess, so the bot keeps working if the finals change the rules.
 """
 
+import gc
 import time
 
 import chess
@@ -492,6 +493,9 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
     try:
         while len(board.move_stack) > stack_size:
             board.pop()
+        # Tell Python's garbage collector that everything alive now (mainly the big
+        # TT) is permanent, so its periodic full scans don't pause the next search.
+        gc.freeze()
     except Exception:
         pass
     return best_move
