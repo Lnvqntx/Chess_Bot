@@ -598,7 +598,12 @@ class Searcher:
             return evaluate(board)
         # DELTA PRUNING (not in check, standard rules only): even winning the captured
         # piece for free plus a safety margin cannot lift the score up to alpha, so this
-        # capture cannot change the result here. Skipped when alpha is a mate score.
+        # capture cannot change the result here. Why it is safe: a capture gains at most
+        # the captured piece; the 2-pawn margin covers positional changes. When it is
+        # risky: a capture that also sets up mate or wins more later is pruned, and under
+        # rules where a capture gains more (atomic explosions, crazyhouse drops) the
+        # bound is wrong, hence standard rules only. Promotions are never pruned
+        # (they gain a queen), and nothing is pruned when alpha is a mate score.
         delta = self.prune_ok and not in_check and -MATE_BOUND < alpha < MATE_BOUND
         piece_type_at = board.piece_type_at
         for m in self.order(board, moves, ply):

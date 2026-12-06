@@ -15,7 +15,7 @@
 | Sun 6 | **v1** ✅ | Iterative deepening, alpha-beta, quiescence, MVV-LVA + killers, tapered piece-square tables, safe timing | Beats level 2 12–0 ✅, passes validate ✅ |
 | Mon 7 | **v2** ✅ | Transposition table (Zobrist key), TT move first, history heuristic, check extension, profile and speed up evaluation and ordering | v2 > v1 over 50+ games |
 | Tue 8 | **v3** ✅ | Evaluation: pawn structure (doubled, isolated, passed), king safety (pawn shield, attackers), mobility (cheap), rooks on open files, tune PSTs | v3 > v2; test vs Stockfish 1320/1500 on the Mac |
-| Wed 9 | v4 | PVS, null-move pruning, late move reductions, aspiration windows, delta pruning in quiescence | v4 > v3 at 0.25 s and 0.5 s |
+| Wed 9 | **v4** ✅ | PVS, null-move pruning, late move reductions, aspiration windows, delta pruning in quiescence | v4 > v3 at 0.25 s and 0.5 s ✅ |
 | Thu 10 | freeze | Hundreds of games, a slow-machine test (`--time 0.15`), memory check, all variants, README. **Code freeze** | 0 timeouts or crashes, validate passes |
 | Fri 11 | submit | Final validate, read through the code, submit | ✅ |
 | 13–14 | finals | If we make the top 8: adapt the evaluation to the new rule within 24 h | |
@@ -70,6 +70,20 @@ python make_submission.py                                             # build + 
 | 6 Dec | v3 | v2 at 0.5 s / 1.0 s | 10 each | +4 =2 -4 (50%) / +4 =3 -3 (55%) | max 0.383 s / 0.762 s, 0 timeouts; small samples |
 | 6 Dec | v3 | level2 in threecheck / atomic / kingofthehill / crazyhouse | 4 each | 4–0 each | no crashes |
 | 6 Dec | v3 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 116 MB | TT reached its cap once; pawn cache < 20k entries |
+| 6 Dec | v4 step 1: PVS (principal variation search) | v3 | 50 + 50 | +15 =12 -23 (42%), +20 =7 -23 (47%) | **dropped**; same scores as alpha-beta at fixed depth, −16% nodes at depth 4, avg depth 2.92 → 3.10 |
+| 6 Dec | v4 step 2: null-move pruning (R 2/3; not in check, not with pawns only, not twice in a row, known rules only) | v3 | 50 | +23 =5 -22 (51%) | **dropped** (below the 52% bar); −24% nodes at depth 4, avg depth 3.02 → 3.12 |
+| 6 Dec | v4 step 3: LMR from depth 3, reduce 1-2 plies | v3 | 50 | +15 =8 -27 (38%) | **dropped**; −15% nodes at depth 4 |
+| 6 Dec | v4 step 3b: LMR from depth 4, reduce 1 ply | v3 | 50 | +24 =10 -16 (58%) | kept; note: does not act in a 4-ply search (same node count as v3), so most of the edge is noise at 0.25 s; acts at depth 5+ |
+| 6 Dec | v4 step 4: + aspiration windows from depth 4 (±40, ×3 on fail) | step 3b | 50 | +19 =9 -22 (47%) | **dropped** |
+| 6 Dec | v4 step 5: + futility pruning (depth 1-2, margins 150 / 300) and delta pruning in quiescence (margin 200), standard rules only | step 3b | 50 | +26 =9 -15 (61%) | kept; −42% nodes at depth 4, avg depth 3.00 → 3.25 |
+| 6 Dec | v4 step 6: + check extension (cap ply < 2·depth) | step 5 | 50 | +26 =9 -15 (61%) | kept; +17% nodes at depth 4 |
+| 6 Dec | **v4** (steps 3b + 5 + 6) | v3 | 50 | +22 =11 -17 (55%) | 0.25 s, avg 0.146 s/move, max 0.202 s, 0 timeouts |
+| 6 Dec | **v4** | v3 at 0.5 s | 40 | +20 =10 -10 (62.5%) | avg 0.288 s, max 0.390 s, 0 timeouts |
+| 6 Dec | v4 / v3 (seed 929) | Stockfish 1500 | 24 each | v4 +15 =2 -7 (67%), v3 +13 =2 -9 (58%) | 1 game at a time |
+| 6 Dec | v4 / v3 (seed 929) | Stockfish 2100 | 24 each | v4 +6 =4 -14 (33%), v3 +2 =2 -20 (12.5%) | 1 game at a time |
+| 6 Dec | v4 | level2, 0.12 s (slow-PC sim) | 10 | 10–0 | max 0.065 s, 0 timeouts |
+| 6 Dec | v4 | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4–0 ×4, antichess 3–1 | no crashes |
+| 6 Dec | v4 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 119 MB | max move 0.754 s; make_submission.py PASSED |
 
 Notes: v1 only uses ~0.14 s of the 0.25 s limit (max 0.176 s). There's room to think longer safely (v2).
 
@@ -85,3 +99,9 @@ Notes on v3:
 - Steps were tested 1 match at a time with 2 games in parallel; Stockfish matches 1 game at a time. All on Python 3.11 (arena version).
 - The edge over v2 at 0.5 s and 1.0 s looked smaller (50%, 55% over 10 games). Worth a bigger sample on Thursday.
 - Mobility may be worth retrying once v4's pruning gives more depth, or in a cheaper form (knights and bishops only).
+
+Notes on v4:
+- Speed (tools/bench.py, 40 fixed positions): nodes for a 4-ply search −31% vs v3, for a 5-ply search −45%. Nodes/s about the same (±10% run-to-run noise on this box). Average depth reached by get_move: 0.25 s 2.92 → 3.12, 0.5 s 3.42 → 3.55.
+- At 0.25 s we only reach 3-4 plies, so techniques that pay off deeper (PVS, null move, aspiration) gained too little and were dropped; the bigger edge at 0.5 s (62.5%) suggests the finals' 1 s will favour v4 more. Null move (51%) and PVS could be retried at 1 s.
+- Futility and delta pruning only run under standard rules (`PRUNING_VARIANTS`); under any other rule set, including the finals' new rule, they switch off automatically. Re-enable them only after checking the new rule.
+- 50-game matches have about ±7% noise (one sigma): step 3b's 58% came from a change that barely acts at 0.25 s.
