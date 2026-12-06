@@ -1,5 +1,5 @@
 """
-Chessbot League 2026 - our bot (v3).
+Chessbot League 2026 - our bot (v4).
 
 How it thinks, in one paragraph:
   get_move() runs ITERATIVE DEEPENING: it searches 1 move deep, then 2, then 3 ...
@@ -30,6 +30,19 @@ New in v3 (a better evaluation; the search is the same as v2):
   * TIME: the hard stop is now 75% of the limit (was 70%), and a new depth is
     started a bit more often.
   (Mobility was tried as well; it cost 14% of the speed and scored 47%, so it is not used.)
+
+New in v4 (a smarter search: skip hopeless lines, look deeper; evaluation unchanged):
+  * LATE MOVE REDUCTIONS: late quiet moves are searched 1 ply less deep (with 4+
+    plies left), and searched again at full depth if they turn out to beat alpha;
+  * FUTILITY PRUNING: 1-2 plies from the leaves, quiet moves are skipped when the
+    position is so far below alpha that a quiet move cannot save it;
+  * DELTA PRUNING in quiescence: captures that cannot lift the score to alpha even
+    if the captured piece is won for free are skipped;
+  * CHECK EXTENSION: positions in check are searched 1 ply deeper (capped).
+  Futility and delta pruning are only used under standard rules (see PRUNING_VARIANTS).
+  (Also tried, one at a time, and dropped because they did not win their match at
+  0.25 s/move: principal variation search 44.5% over 100 games, null-move pruning
+  51%, aspiration windows 47%. At our depth of 3-4 plies they gain too little.)
 
 Rules are never hard-coded: legal moves, checks and game endings all come from
 python-chess, so the bot keeps working if the finals change the rules.
@@ -445,6 +458,25 @@ def score_from_tt(score, ply):
     return score
 
 
+# ---------------------------------------------------------------------------
+# Search settings (new in v4). Each feature was added on its own and kept only
+# if it won a 50-game match against the version before it (results in PLAN.md).
+# ---------------------------------------------------------------------------
+LMR_AFTER = 3                        # late move reductions: the first 3 moves are never reduced
+LMR_MIN_DEPTH = 4                    # ... and only with at least 4 plies left
+FUTILITY_MARGIN = [0, 150, 300]      # by depth left (centipawns): about 1.5 and 3 pawns
+DELTA_MARGIN = 200                   # 2 pawns of slack on top of the captured piece
+DELTA_GAIN = [0] + [max(MG_VALUE[p], EG_VALUE[p]) for p in range(1, 7)]   # value of a captured piece
+
+# Rules under which futility and delta pruning are safe. They assume that only a
+# capture (worth about the captured piece) or a check can change the score a lot in
+# one move. That is false in king of the hill (a quiet king move can win), atomic
+# (a capture also blows up the neighbours), crazyhouse (captured pieces come back),
+# three-check (any check is a step towards winning) and antichess (the aim is to
+# lose pieces): so standard (Chess960) rules only. An unknown variant, such as the
+# finals rule change, is excluded too until we have looked at its rules.
+PRUNING_VARIANTS = {"chess"}
+
 # Most-valuable-victim / least-valuable-attacker ordering values.
 ORDER_VALUE = [0, 1, 3, 3, 5, 9, 20]
 
@@ -458,11 +490,16 @@ class Searcher:
         self.history = [[0] * 4096, [0] * 4096]
         self.game_keys = set()    # keys of the positions played so far in this game (see set_game)
         self.path = []            # keys of the positions on the line being searched
+        self.root_depth = 1       # depth of the current iteration (caps the check extension)
+        self.prune_ok = False     # futility / delta pruning allowed under these rules (set in set_game)
 
     def set_game(self, board):
-        """Remember the keys of the game's earlier positions, for repetition checks.
+        """Get ready to search `board`. Remember the keys of the game's earlier
+        positions, for repetition checks.
         Like python-chess's is_repetition(), go back only to the last irreversible
         move (capture, pawn move, ...): older positions can never come back."""
+        # Is pruning safe under these rules? (see PRUNING_VARIANTS)
+        self.prune_ok = board.uci_variant in PRUNING_VARIANTS
         b = board.copy()
         self.game_keys.add(hash(b._transposition_key()))       # the current (root) position
         while b.move_stack:
@@ -559,7 +596,21 @@ class Searcher:
                 return stand
         if qdepth <= 0:
             return evaluate(board)
+        # DELTA PRUNING (not in check, standard rules only): even winning the captured
+        # piece for free plus a safety margin cannot lift the score up to alpha, so this
+        # capture cannot change the result here. Why it is safe: a capture gains at most
+        # the captured piece; the 2-pawn margin covers positional changes. When it is
+        # risky: a capture that also sets up mate or wins more later is pruned, and under
+        # rules where a capture gains more (atomic explosions, crazyhouse drops) the
+        # bound is wrong, hence standard rules only. Promotions are never pruned
+        # (they gain a queen), and nothing is pruned when alpha is a mate score.
+        delta = self.prune_ok and not in_check and -MATE_BOUND < alpha < MATE_BOUND
+        piece_type_at = board.piece_type_at
         for m in self.order(board, moves, ply):
+            if delta and not m.promotion:
+                victim = piece_type_at(m.to_square) or PAWN          # en passant -> pawn
+                if stand + DELTA_GAIN[victim] + DELTA_MARGIN <= alpha:
+                    continue
             board.push(m)
             score = -self.quiesce(board, -beta, -alpha, ply + 1, qdepth - 1)
             board.pop()
@@ -572,6 +623,9 @@ class Searcher:
         return best
 
     def negamax(self, board, depth, alpha, beta, ply):
+        """Score of `board` for the side to move, searched `depth` plies deep.
+        Fail-soft alpha-beta: the result can lie outside (alpha, beta), and then it is
+        only a bound (>= beta: "at least this", <= alpha: "at most this")."""
         self.check_time()
         # Draws by the 50-move rule, or by repetition: inside the search a single
         # repetition already counts as a draw (if repeating is good for one side, it
@@ -588,10 +642,19 @@ class Searcher:
                     return 0
         if board.is_variant_end():
             return self.terminal_score(board, ply)
+        in_check = board.is_check()
+        # CHECK EXTENSION: a position in check is searched one ply deeper. A check
+        # forces the reply, so the line is narrow (cheap to extend) and often tactical:
+        # without the extension a mate or a won piece can sit just past the search
+        # horizon. Cap: only while ply < 2 x the iteration's depth, so an endless series
+        # of checks cannot make the search explode (each check line can at most double
+        # in length). In v2 (depth 3) this lost; with v4's pruning freeing time it won.
+        if in_check and ply < 2 * self.root_depth:
+            depth += 1
         if depth <= 0:
             # Quiescence handles checkmate itself when in check; otherwise check
             # for stalemate here (no legal move at all).
-            if not board.is_check() and not any(True for _ in board.legal_moves):
+            if not in_check and not any(True for _ in board.legal_moves):
                 return self.terminal_score(board, ply)
             return self.quiesce(board, alpha, beta, ply, 8)
 
@@ -618,21 +681,75 @@ class Searcher:
         if not moves:
             return self.terminal_score(board, ply)
 
+        # Static evaluation, needed for futility pruning. Not when in check: then the
+        # static evaluation means little (the side to move may be getting mated).
+        static_eval = None
+        if self.prune_ok and not in_check and depth <= 2:
+            static_eval = evaluate(board)
+
+        # --- FUTILITY PRUNING (decided here, applied per move below) ---
+        # Close to the leaves (1-2 plies left), if the static evaluation plus a generous
+        # margin (1.5 pawns at depth 1, 3 at depth 2) is still <= alpha, a quiet move is
+        # very unlikely to raise the score that much in so few plies, so quiet moves are
+        # skipped. Captures, promotions and checks are still searched: they are the moves
+        # that CAN change the score a lot. The first move is always searched.
+        # Why it is safe enough: the score of a quiet position rarely jumps by more than
+        # the margin in 1-2 plies. When it is risky: quiet moves that set up a big threat
+        # (a fork next move) are missed near the leaves; the margin limits how often.
+        # Never in check, never when alpha is a mate score, standard rules only.
+        futile = (static_eval is not None and -MATE_BOUND < alpha < MATE_BOUND
+                  and static_eval + FUTILITY_MARGIN[depth] <= alpha)
+
         alpha_orig = alpha
         best = -INF
         best_move = None
+        killers = self.killers[ply] if ply < 128 else (None, None)
+        them = board.occupied_co[not board.turn]
+        ep_square = board.ep_square
+        searched = 0
         self.path.append(key)                    # this position is now on the searched line
         for m in self.order(board, moves, ply, tt_move):
+            # Quiet = not a capture (en passant counts as one) and not a promotion.
+            to = m.to_square
+            quiet = not (BB_SQUARES[to] & them or m.promotion
+                         or (to == ep_square and board.is_en_passant(m)))
             board.push(m)
-            score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            if searched == 0:
+                # The first move (usually the TT / best move) is always searched in full.
+                score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
+            else:
+                # Futility pruning: skip a quiet move unless it gives check.
+                # (board.is_check() after the move = "did this move give check?";
+                # it costs time, so it is only asked when the answer matters.)
+                if futile and quiet and not board.is_check():
+                    board.pop()
+                    continue
+                # --- LATE MOVE REDUCTIONS (LMR) ---
+                # Moves are ordered best-first, so a quiet move that comes late in the
+                # list is rarely the best one. Search it 1 ply less deep. If the
+                # shallow search says it beats alpha after all, search it again at
+                # full depth, so a good move is only delayed, not lost. Not used for
+                # captures, promotions, checks, killers, or when we are in check:
+                # those are the moves most likely to matter. Only with >= 4 plies left:
+                # at 3 the reduced search would be little more than a quiescence search
+                # (tested: reducing from depth 3 scored 38%).
+                reduction = 0
+                if (depth >= LMR_MIN_DEPTH and searched >= LMR_AFTER and quiet
+                        and not in_check and m != killers[0] and m != killers[1]
+                        and not board.is_check()):
+                    reduction = 1
+                score = -self.negamax(board, depth - 1 - reduction, -beta, -alpha, ply + 1)
+                if reduction and score > alpha:
+                    score = -self.negamax(board, depth - 1, -beta, -alpha, ply + 1)
             board.pop()
+            searched += 1
             if score > best:
                 best = score
                 best_move = m
                 if score > alpha:
                     alpha = score
                     if score >= beta:
-                        if not board.is_capture(m):
+                        if quiet:
                             self.remember_cutoff(board, m, depth, ply)
                         break
         self.path.pop()
@@ -647,18 +764,19 @@ class Searcher:
         TT[key] = (depth, bound, score_to_tt(best, ply), move_to_int(best_move))
         return best
 
-    def root(self, board, depth, moves, alpha=-INF, beta=INF):
+    def root(self, board, depth, moves):
         """Search every root move; returns (best_score, moves sorted best-first).
         While it runs, self.root_best holds the best move this iteration has fully
         searched so far, so an iteration cut off by the clock is not wasted."""
         self.path = []
         self.root_best = None
+        self.root_depth = depth
         scored = []
         best = -INF
         for m in moves:
             board.push(m)
             try:
-                score = -self.negamax(board, depth - 1, -beta, -max(alpha, best), 1)
+                score = -self.negamax(board, depth - 1, -INF, -best, 1)
             finally:
                 board.pop()
             scored.append((score, m))
