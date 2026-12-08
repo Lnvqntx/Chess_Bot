@@ -55,13 +55,143 @@ import chess
 from chess import BB_SQUARES
 
 # ---------------------------------------------------------------------------
-# Evaluation
+# Evaluation weights (v5: all in one place)
 # ---------------------------------------------------------------------------
+# Every number the evaluation uses is a named weight in this block, in centipawns.
+# "_MG" weights count in the middlegame, "_EG" weights in the endgame; evaluate()
+# blends the two by the game phase (a "tapered" evaluation). The derived tables
+# (piece-square tables, blended tables, ...) are built from these weights by
+# init_eval() below. tools/tune.py adjusts these weights (Texel tuning, see the
+# README); the values here are its result, rounded to whole centipawns.
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 1, 2, 3, 4, 5, 6
 
-# Piece values (centipawns), middlegame / endgame.
-MG_VALUE = [0, 82, 337, 365, 477, 1025, 0]
-EG_VALUE = [0, 94, 281, 297, 512, 936, 0]
+# Piece values, indexed by piece type (the king has no value: both sides always have one).
+VALUE_MG = [0, 80, 316, 356, 476, 1026, 0]
+VALUE_EG = [0, 94, 265, 289, 511, 929, 0]
+
+# Piece-square tables are built from simple rules, not typed-in numbers. Each rule
+# has a weight; the square's "features" used by the rules (White's point of view,
+# rank 0 = own back rank; mirrored for Black):
+#   centre       0 on the edge .. 3 in the four centre squares
+#   centre_files 0 on the a/h file .. 3 on the d/e file
+#   rank         0 .. 7, counted from the piece's own side
+PAWN_ADVANCE_MG = 4          # per rank advanced (rank - 1)
+PAWN_ADVANCE2_MG = 0         # per (rank - 1)^2: pushing gets more valuable further up
+PAWN_ADVANCE_EG = -6
+PAWN_ADVANCE2_EG = 4
+PAWN_CENTRE_MG = 5           # per centre_files, for pawns on ranks 3-5 (a centre pawn duo)
+PAWN_CENTRE_EG = 4
+PAWN_DE_HOME_MG = -7        # a d/e pawn still on its starting square blocks the pieces
+KNIGHT_CENTRE_MG = 18        # per centre step: knights love the centre, hate the rim
+KNIGHT_CENTRE_EG = 8
+KNIGHT_OUTPOST_MG = 10        # knight on the enemy half of the board (rank >= 5)
+BISHOP_CENTRE_MG = 13
+BISHOP_CENTRE_EG = 12
+BISHOP_GOOD_RANK_MG = 5      # bishop on rank 2 or 5 (long diagonals, safe squares)
+ROOK_SEVENTH_MG = 17         # rook on the 7th rank attacks pawns and cuts off the king
+ROOK_SEVENTH_EG = 10
+ROOK_BACK_CENTRE_MG = -2      # per centre_files, rook on its back rank (ready for central files)
+QUEEN_CENTRE_MG = 5
+QUEEN_CENTRE_EG = 9
+QUEEN_EARLY_MG = -6          # queen far up the board (rank >= 6) too early is a target
+KING_HOME_MG = 29            # middlegame: king on its back rank ...
+KING_HOME_CENTRE_MG = -8    # ... per centre_files (corners are safer than the middle)
+KING_RANK_MG = -15           # ... per rank it has walked up the board
+KING_CENTRE_EG = 11          # endgame: per centre step, the king should be active
+
+# Rank and file corrections, learned by the tuner on top of the rules above (they
+# started at 0). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
+# PST_FILE_*[piece][file pair] (0 = a/h file, 1 = b/g, 2 = c/f, 3 = d/e) are simply
+# added to the square's bonus: bonus(sq) = rules(sq) + RANK[rank] + FILE[file pair].
+PST_RANK_MG = [
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # -
+    [0, -2, 2, -4, 1, -1, 1, 0],                # pawn
+    [-4, -3, -1, 2, 3, 1, 0, 0],                # knight
+    [-3, -1, -2, 2, 2, 2, 0, -1],               # bishop
+    [-2, 0, -2, 0, 1, 1, 2, 0],                 # rook
+    [2, -2, 0, 0, 0, 0, 1, 1],                  # queen
+    [-1, 1, 0, 0, 0, 0, 0, 0],                  # king
+]
+PST_RANK_EG = [
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # -
+    [0, 3, 2, -3, -2, 0, 1, 0],                 # pawn
+    [-1, 0, 0, 1, 0, 0, -1, 0],                 # knight
+    [-1, -1, 0, 1, 1, 1, -1, -1],               # bishop
+    [0, -2, -2, 1, 2, 0, 0, 0],                 # rook
+    [0, -1, 0, 1, 0, 1, 1, 1],                  # queen
+    [-2, 1, 2, -2, 0, 0, 0, 0],                 # king
+]
+PST_FILE_MG = [
+    [0, 0, 0, 0],                               # -
+    [0, -1, -4, 2],                             # pawn
+    [-4, 4, -5, 3],                             # knight
+    [-1, 3, 0, -3],                             # bishop
+    [1, -1, -1, 0],                             # rook
+    [-4, 1, 2, 2],                              # queen
+    [0, 2, 1, -3],                              # king
+]
+PST_FILE_EG = [
+    [0, 0, 0, 0],                               # -
+    [4, 1, 0, -5],                              # pawn
+    [-2, 2, 0, -1],                             # knight
+    [-1, 0, 0, 1],                              # bishop
+    [-2, 1, -1, 1],                             # rook
+    [0, 0, 1, 1],                               # queen
+    [0, 0, 0, 0],                               # king
+]
+
+# Bishop pair (two bishops cover both square colours).
+BISHOP_PAIR_MG = 30
+BISHOP_PAIR_EG = 50
+
+# Pawn structure (see _pawn_side): passed-pawn bonus by rank (0 = own back rank;
+# ranks 0 and 7 cannot hold a pawn), and penalties per doubled / isolated pawn.
+PASSED_MG = [0, 1, 5, 11, 20, 35, 56, 0]
+PASSED_EG = [0, 0, 11, 20, 37, 61, 91, 0]
+DOUBLED_MG = -11
+DOUBLED_EG = -20
+ISOLATED_MG = -5
+ISOLATED_EG = -3
+
+# Rooks on open files (no pawns) and half-open files (no own pawn).
+ROOK_OPEN_MG = 28
+ROOK_OPEN_EG = 11
+ROOK_HALF_OPEN_MG = 17
+ROOK_HALF_OPEN_EG = 7
+
+# King safety (middlegame only, see king_safety): pawn shield per pawn 1 / 2 ranks in
+# front of the king, and "attack units" per enemy piece type attacking the king zone
+# (in quarters: the penalty is units * ATTACK_SCALE[number of attackers] / 4).
+SHIELD_NEAR = 15
+SHIELD_FAR = 7
+ATTACK_UNITS = [0, 0, 12, 8, 10, 19, 0]                # N, B = 8 (2 units), R = 12, Q = 20
+ATTACK_SCALE = [0, 0, 8, 12, 15, 17, 18, 19, 20]      # not tuned: shape of the "many attackers" curve
+
+# Mop-up (see mop_up): bonus per step of the losing king's distance from the centre,
+# and per step the kings are closer together.
+MOPUP_EDGE = 11
+MOPUP_CLOSE = 3
+
+# Tempo: a small bonus for the side to move (it gets to act first).
+TEMPO = 0
+
+# Names of all tuned weights, for tools/tune.py (lists are tuned element by element).
+TUNED_WEIGHTS = [
+    "VALUE_MG", "VALUE_EG",
+    "PAWN_ADVANCE_MG", "PAWN_ADVANCE2_MG", "PAWN_ADVANCE_EG", "PAWN_ADVANCE2_EG",
+    "PAWN_CENTRE_MG", "PAWN_CENTRE_EG", "PAWN_DE_HOME_MG",
+    "KNIGHT_CENTRE_MG", "KNIGHT_CENTRE_EG", "KNIGHT_OUTPOST_MG",
+    "BISHOP_CENTRE_MG", "BISHOP_CENTRE_EG", "BISHOP_GOOD_RANK_MG",
+    "ROOK_SEVENTH_MG", "ROOK_SEVENTH_EG", "ROOK_BACK_CENTRE_MG",
+    "QUEEN_CENTRE_MG", "QUEEN_CENTRE_EG", "QUEEN_EARLY_MG",
+    "KING_HOME_MG", "KING_HOME_CENTRE_MG", "KING_RANK_MG", "KING_CENTRE_EG",
+    "PST_RANK_MG", "PST_RANK_EG", "PST_FILE_MG", "PST_FILE_EG",
+    "BISHOP_PAIR_MG", "BISHOP_PAIR_EG",
+    "PASSED_MG", "PASSED_EG", "DOUBLED_MG", "DOUBLED_EG", "ISOLATED_MG", "ISOLATED_EG",
+    "ROOK_OPEN_MG", "ROOK_OPEN_EG", "ROOK_HALF_OPEN_MG", "ROOK_HALF_OPEN_EG",
+    "SHIELD_NEAR", "SHIELD_FAR", "ATTACK_UNITS",
+    "MOPUP_EDGE", "MOPUP_CLOSE", "TEMPO",
+]
 
 # How much each piece counts towards "middlegame-ness" (24 = all pieces on board).
 PHASE_WEIGHT = [0, 0, 1, 1, 2, 4, 0]
@@ -72,74 +202,65 @@ MATE_BOUND = MATE - 1000          # scores above this mean "forced mate found"
 INF = 10 * MATE
 
 
-def _centre(sq):
-    """0 on the edge ... 3 in the four centre squares."""
-    f, r = chess.square_file(sq), chess.square_rank(sq)
-    return min(f, 7 - f, r, 7 - r)
-
-
-def _build_tables():
-    """
-    Piece-square tables, computed from simple rules instead of typed-in numbers.
-    Written from White's point of view (rank 0 = White's back rank).
-    Returns MG[piece][sq], EG[piece][sq] bonuses.
-    """
+def _square_tables():
+    """Piece-square bonuses from the rules above, White's point of view.
+    Returns mg[piece][sq], eg[piece][sq] (piece values not included)."""
     mg = [[0] * 64 for _ in range(7)]
     eg = [[0] * 64 for _ in range(7)]
     for sq in range(64):
         f, r = chess.square_file(sq), chess.square_rank(sq)
-        c = _centre(sq)
-        centre_files = 3 - min(f, 7 - f)            # 0 on a/h file ... 3 on d/e file
-
-        # Pawns: advance them, especially in the centre; in the endgame, pushing is everything.
+        c = min(f, 7 - f, r, 7 - r)                 # 0 on the edge ... 3 in the centre
+        cf = 3 - min(f, 7 - f)                      # 0 on a/h file ... 3 on d/e file
         if 1 <= r <= 6:
-            mg[PAWN][sq] = (r - 1) * 6 + (centre_files * 5 if 2 <= r <= 4 else 0)
-            if r == 1 and centre_files == 3:
-                mg[PAWN][sq] -= 10                    # don't leave d/e pawns at home
-            eg[PAWN][sq] = (r - 1) * (r - 1) * 4
-        # Knights love the centre, hate the rim.
-        mg[KNIGHT][sq] = c * 12 - 20 + (6 if r >= 4 else 0)
-        eg[KNIGHT][sq] = c * 8 - 15
-        # Bishops: mild centralisation, avoid corners.
-        mg[BISHOP][sq] = c * 6 - 8 + (4 if r == 1 or r == 4 else 0)
-        eg[BISHOP][sq] = c * 5 - 8
-        # Rooks: 7th rank, central files a little.
-        mg[ROOK][sq] = (15 if r == 6 else 0) + (centre_files * 3 if r == 0 else 0)
-        eg[ROOK][sq] = (10 if r == 6 else 0)
-        # Queen: slight centralisation, don't rush forward early.
-        mg[QUEEN][sq] = c * 3 - (8 if r >= 5 else 0)
-        eg[QUEEN][sq] = c * 6 - 8
-        # King: hide on the back rank, near a corner, in the middlegame;
-        # walk to the centre in the endgame.
-        mg[KING][sq] = (20 - (3 - min(f, 7 - f)) * 10 if r == 0 else -15 * r - 10)
-        eg[KING][sq] = c * 12 - 20
+            a = r - 1
+            mg[PAWN][sq] = (PAWN_ADVANCE_MG * a + PAWN_ADVANCE2_MG * a * a
+                            + (PAWN_CENTRE_MG * cf if 2 <= r <= 4 else 0)
+                            + (PAWN_DE_HOME_MG if r == 1 and cf == 3 else 0))
+            eg[PAWN][sq] = (PAWN_ADVANCE_EG * a + PAWN_ADVANCE2_EG * a * a
+                            + (PAWN_CENTRE_EG * cf if 2 <= r <= 4 else 0))
+        mg[KNIGHT][sq] = KNIGHT_CENTRE_MG * c + (KNIGHT_OUTPOST_MG if r >= 4 else 0)
+        eg[KNIGHT][sq] = KNIGHT_CENTRE_EG * c
+        mg[BISHOP][sq] = BISHOP_CENTRE_MG * c + (BISHOP_GOOD_RANK_MG if r == 1 or r == 4 else 0)
+        eg[BISHOP][sq] = BISHOP_CENTRE_EG * c
+        mg[ROOK][sq] = (ROOK_SEVENTH_MG if r == 6 else 0) + (ROOK_BACK_CENTRE_MG * cf if r == 0 else 0)
+        eg[ROOK][sq] = ROOK_SEVENTH_EG if r == 6 else 0
+        mg[QUEEN][sq] = QUEEN_CENTRE_MG * c + (QUEEN_EARLY_MG if r >= 5 else 0)
+        eg[QUEEN][sq] = QUEEN_CENTRE_EG * c
+        mg[KING][sq] = (KING_HOME_MG + KING_HOME_CENTRE_MG * cf) if r == 0 else KING_RANK_MG * r
+        eg[KING][sq] = KING_CENTRE_EG * c
+        for p in range(1, 7):
+            mg[p][sq] += PST_RANK_MG[p][r] + PST_FILE_MG[p][3 - cf]
+            eg[p][sq] += PST_RANK_EG[p][r] + PST_FILE_EG[p][3 - cf]
     return mg, eg
 
 
-def _colour_tables():
-    """Final tables per colour, with piece values baked in: T[colour][piece][sq]."""
-    mg, eg = _build_tables()
-    MG = [[[0] * 64 for _ in range(7)] for _ in range(2)]
-    EG = [[[0] * 64 for _ in range(7)] for _ in range(2)]
+def _blend(mg, eg):
+    """[mg * phase + eg * (24 - phase) for every phase 0..24] (see BLEND below)."""
+    return [mg * ph + eg * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]
+
+
+def init_eval():
+    """Build every table evaluate() uses from the weights above. Called once at
+    start-up (and by tools/tune.py after it changes a weight)."""
+    global BLEND, BISHOP_PAIR, ROOK_OPEN, ROOK_HALF_OPEN, DELTA_GAIN
+    mg, eg = _square_tables()
+    # Final tables per colour with the piece values baked in, pre-blended by phase:
+    #   BLEND[phase][colour][piece][sq] = MG * phase + EG * (24 - phase)
+    # so evaluate() needs one lookup per piece, and divides by 24 once at the end.
+    # (25 * 2 * 7 * 64 = 22,400 numbers.)
+    BLEND = [[[[0] * 64 for _ in range(7)] for _ in range(2)] for _ in range(MAX_PHASE + 1)]
     for p in range(1, 7):
         for sq in range(64):
-            MG[chess.WHITE][p][sq] = MG_VALUE[p] + mg[p][sq]
-            EG[chess.WHITE][p][sq] = EG_VALUE[p] + eg[p][sq]
-            MG[chess.BLACK][p][sq] = MG_VALUE[p] + mg[p][chess.square_mirror(sq)]
-            EG[chess.BLACK][p][sq] = EG_VALUE[p] + eg[p][chess.square_mirror(sq)]
-    return MG, EG
-
-
-MG_TABLE, EG_TABLE = _colour_tables()
-
-# Speed trick: the final score is (mg * phase + eg * (24 - phase)) / 24, and that blend
-# can be done square by square. So for every phase 0..24 we pre-blend the two tables:
-#   BLEND[phase][colour][piece][sq] = MG * phase + EG * (24 - phase)
-# Then evaluate() needs one table lookup per piece instead of two, with exactly the
-# same result. (25 * 2 * 7 * 64 = 22,400 numbers, built once at start-up.)
-BLEND = [[[[MG_TABLE[c][p][sq] * ph + EG_TABLE[c][p][sq] * (MAX_PHASE - ph) for sq in range(64)]
-           for p in range(7)] for c in range(2)] for ph in range(MAX_PHASE + 1)]
-BISHOP_PAIR = [30 * ph + 50 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]   # mg 30, eg 50
+            for colour, s in ((chess.WHITE, sq), (chess.BLACK, chess.square_mirror(sq))):
+                m, e = VALUE_MG[p] + mg[p][s], VALUE_EG[p] + eg[p][s]
+                for ph in range(MAX_PHASE + 1):
+                    BLEND[ph][colour][p][sq] = m * ph + e * (MAX_PHASE - ph)
+    BISHOP_PAIR = _blend(BISHOP_PAIR_MG, BISHOP_PAIR_EG)
+    ROOK_OPEN = _blend(ROOK_OPEN_MG, ROOK_OPEN_EG)
+    ROOK_HALF_OPEN = _blend(ROOK_HALF_OPEN_MG, ROOK_HALF_OPEN_EG)
+    # Value of a captured piece, for delta pruning in quiescence.
+    DELTA_GAIN = [0] + [max(VALUE_MG[p], VALUE_EG[p], 0) for p in range(1, 7)]
+    PAWN_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -154,10 +275,7 @@ BISHOP_PAIR = [30 * ph + 50 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]  
 #     they cannot protect each other.
 #   * ISOLATED pawn (no friendly pawn on either neighbouring file): no pawn can
 #     ever defend it, so pieces have to.
-PASSED_MG = [0, 0, 5, 10, 20, 35, 55, 0]
-PASSED_EG = [0, 0, 10, 20, 35, 60, 90, 0]
-DOUBLED_MG, DOUBLED_EG = 10, 20
-ISOLATED_MG, ISOLATED_EG = 10, 10
+# (The weights are in the "Evaluation weights" block at the top.)
 
 FILE_MASK = [chess.BB_FILES[f] for f in range(8)]
 ADJACENT_FILES = [(FILE_MASK[f - 1] if f > 0 else 0) | (FILE_MASK[f + 1] if f < 7 else 0)
@@ -197,8 +315,8 @@ def _pawn_side(own, enemy, colour):
         sq = low.bit_length() - 1
         f = sq & 7
         if not own & ADJACENT_FILES[f]:
-            mg -= ISOLATED_MG
-            eg -= ISOLATED_EG
+            mg += ISOLATED_MG
+            eg += ISOLATED_EG
         # Passed: no enemy pawn ahead on this or a neighbouring file. With doubled
         # pawns only the front one counts (the back one is blocked by its own pawn).
         if not enemy & PASSED_MASK[colour][sq] and not own & FRONT_SPAN[colour][sq]:
@@ -208,8 +326,8 @@ def _pawn_side(own, enemy, colour):
     for f in range(8):
         n = (own & FILE_MASK[f]).bit_count()
         if n > 1:
-            mg -= DOUBLED_MG * (n - 1)
-            eg -= DOUBLED_EG * (n - 1)
+            mg += DOUBLED_MG * (n - 1)
+            eg += DOUBLED_EG * (n - 1)
     return mg, eg
 
 
@@ -218,8 +336,7 @@ def _pawn_side(own, enemy, colour):
 # no pawn of its own (HALF-OPEN: it presses on an enemy pawn). Our own numbers,
 # (middlegame, endgame). Rooks on the 7th rank are already rewarded by the
 # piece-square tables, so there is no separate 7th-rank term.
-ROOK_OPEN = [25 * ph + 10 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]       # mg 25, eg 10
-ROOK_HALF_OPEN = [12 * ph + 6 * (MAX_PHASE - ph) for ph in range(MAX_PHASE + 1)]   # mg 12, eg 6
+# (Weights ROOK_OPEN_* / ROOK_HALF_OPEN_* at the top; blended tables built in init_eval().)
 
 
 def _files_with(pawns):
@@ -271,10 +388,7 @@ def pawn_structure(white_pawns, black_pawns):
 # The masks are built for every square, so this works wherever the king stands
 # (Chess960 castling puts it on different files). With no king (some variants) the
 # term is 0; with several kings, only one of them is looked at.
-SHIELD_NEAR = 12                                     # per pawn 1 rank in front
-SHIELD_FAR = 6                                       # per pawn 2 ranks in front
-ATTACK_UNITS = [0, 0, 2, 2, 3, 5, 0]                 # by piece type: N, B = 2, R = 3, Q = 5
-ATTACK_SCALE = [0, 0, 8, 12, 15, 17, 18, 19, 20]     # by number of attackers (1 alone: 0)
+# (Weights SHIELD_NEAR, SHIELD_FAR, ATTACK_UNITS, ATTACK_SCALE at the top.)
 
 KING_ZONE = [chess.BB_KING_ATTACKS[sq] | chess.BB_SQUARES[sq] for sq in range(64)]
 # Attacks of a bishop / rook on an EMPTY board, a cheap first test ("could it ever
@@ -341,7 +455,51 @@ def king_safety(king, own_pawns, colour, knights, diag, ortho, queens, occ):
             units += ATTACK_UNITS[QUEEN if low & queens else (BISHOP if low & diag else ROOK)]
     if attackers > 8:
         attackers = 8
-    return score - units * ATTACK_SCALE[attackers]
+    return score - (units * ATTACK_SCALE[attackers]) // 4      # units are in quarters
+
+
+# ---------------------------------------------------------------------------
+# Mop-up (new in v5)
+# ---------------------------------------------------------------------------
+# With a big material lead and few pieces left (e.g. K+R vs K, K+Q vs K+minor),
+# winning needs a plan the search is too shallow to see: drive the enemy king to
+# the edge of the board (where it has few squares and can be mated) and bring our
+# own king close to help. So the side that is ahead gets a bonus for
+#   * EDGE: how far the losing king is from the centre (0 in the middle .. 6 in a corner),
+#   * CLOSE: how near the two kings are (14 - Manhattan distance between them).
+# Weights MOPUP_EDGE / MOPUP_CLOSE at the top. Only used when the game phase is low
+# (MOPUP_MAX_PHASE: e.g. at most a queen + minor or two rooks left in total) and the
+# material lead, counted in plain pawn units (P 1, N 3, B 3, R 5, Q 9), is at least
+# MOPUP_MIN_LEAD (a minor piece). Fixed units, not the tuned values, so the switch
+# itself does not move while the weights are tuned.
+MOPUP_MAX_PHASE = 8
+MOPUP_MIN_LEAD = 3
+MOPUP_UNITS = [0, 1, 3, 3, 5, 9, 0]
+MOPUP_ON = [True]      # switched off in get_move() under rules where it may not help
+
+# Distance from the centre: 0 on d4/e4/d5/e5 ... 6 in a corner.
+CENTRE_DIST = [max(3 - (sq & 7), (sq & 7) - 4) + max(3 - (sq >> 3), (sq >> 3) - 4) for sq in range(64)]
+
+
+def mop_up(board, king_w, king_b):
+    """Mop-up bonus from White's point of view (0 unless one side is clearly winning)."""
+    if not king_w or not king_b or king_w & (king_w - 1) or king_b & (king_b - 1):
+        return 0                                     # not exactly one king each (variants)
+    occ_w, occ_b = board.occupied_co[chess.WHITE], board.occupied_co[chess.BLACK]
+    lead = 0
+    for p, bb in ((PAWN, board.pawns), (KNIGHT, board.knights), (BISHOP, board.bishops),
+                  (ROOK, board.rooks), (QUEEN, board.queens)):
+        lead += MOPUP_UNITS[p] * ((bb & occ_w).bit_count() - (bb & occ_b).bit_count())
+    if -MOPUP_MIN_LEAD < lead < MOPUP_MIN_LEAD:
+        return 0
+    wk, bk = king_w.bit_length() - 1, king_b.bit_length() - 1
+    close = 14 - abs((wk & 7) - (bk & 7)) - abs((wk >> 3) - (bk >> 3))
+    if lead > 0:
+        return MOPUP_EDGE * CENTRE_DIST[bk] + MOPUP_CLOSE * close
+    return -(MOPUP_EDGE * CENTRE_DIST[wk] + MOPUP_CLOSE * close)
+
+
+init_eval()                # build the evaluation tables from the weights
 
 
 def evaluate(board):
@@ -398,7 +556,10 @@ def evaluate(board):
                   - king_safety(kings & occ_b, pawns & occ_b, chess.BLACK, knights & occ_w,
                                 diag & occ_w, ortho & occ_w, queens & occ_w, occ)) * phase
     score //= MAX_PHASE
-    return score if board.turn == chess.WHITE else -score
+    # Mop-up (new in v5): only in late endgames, and only under rules where it is known to help.
+    if phase <= MOPUP_MAX_PHASE and MOPUP_ON[0]:
+        score += mop_up(board, kings & occ_w, kings & occ_b)
+    return (score if board.turn == chess.WHITE else -score) + TEMPO
 
 
 # ---------------------------------------------------------------------------
@@ -466,7 +627,7 @@ LMR_AFTER = 3                        # late move reductions: the first 3 moves a
 LMR_MIN_DEPTH = 4                    # ... and only with at least 4 plies left
 FUTILITY_MARGIN = [0, 150, 300]      # by depth left (centipawns): about 1.5 and 3 pawns
 DELTA_MARGIN = 200                   # 2 pawns of slack on top of the captured piece
-DELTA_GAIN = [0] + [max(MG_VALUE[p], EG_VALUE[p]) for p in range(1, 7)]   # value of a captured piece
+# DELTA_GAIN (value of a captured piece) is built from the piece values in init_eval().
 
 # Rules under which futility and delta pruning are safe. They assume that only a
 # capture (worth about the captured piece) or a check can change the score a lot in
@@ -492,6 +653,7 @@ class Searcher:
         self.path = []            # keys of the positions on the line being searched
         self.root_depth = 1       # depth of the current iteration (caps the check extension)
         self.prune_ok = False     # futility / delta pruning allowed under these rules (set in set_game)
+        self.contempt = 0         # score of a draw for the side to move at the root (see get_move)
 
     def set_game(self, board):
         """Get ready to search `board`. Remember the keys of the game's earlier
@@ -514,10 +676,15 @@ class Searcher:
             raise OutOfTime
 
     # -- game-over handling, delegated to python-chess so rule changes just work --
+    def draw_score(self, ply):
+        """Score of a draw for the side to move at this ply. At the root (even plies)
+        it is self.contempt; for the opponent (odd plies) the opposite."""
+        return self.contempt if ply % 2 == 0 else -self.contempt
+
     def terminal_score(self, board, ply):
         outcome = board.outcome()
         if outcome is None or outcome.winner is None:
-            return 0
+            return self.draw_score(ply)
         return (MATE - ply) if outcome.winner == board.turn else -(MATE - ply)
 
     def order(self, board, moves, ply, first=None):
@@ -635,11 +802,11 @@ class Searcher:
         key = None
         if ply > 0:
             if board.halfmove_clock >= 100:
-                return 0
+                return self.draw_score(ply)
             if board.halfmove_clock >= 4:
                 key = hash(board._transposition_key())
                 if key in self.game_keys or key in self.path:
-                    return 0
+                    return self.draw_score(ply)
         if board.is_variant_end():
             return self.terminal_score(board, ply)
         in_check = board.is_check()
@@ -791,6 +958,11 @@ class Searcher:
 # (v2 used 0.5; v3 uses 0.4, so a new depth is started a little more often.)
 TIME_START_FRACTION = 0.4
 
+# Draw contempt (new in v5): with a lead of more than CONTEMPT_LEAD centipawns at the
+# root, a draw counts as -CONTEMPT for us (a fifth of a pawn).
+CONTEMPT_LEAD = 150
+CONTEMPT = 20
+
 LAST_INFO = {}   # depth / nodes of the last search, for our testing tools only
 
 
@@ -815,6 +987,15 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
         s = Searcher()
         s.deadline = start + budget
         s.set_game(board)
+        # Mop-up evaluation only under standard rules (an unknown rule, such as the
+        # finals' change, may make driving the king to the edge pointless or harmful).
+        MOPUP_ON[0] = s.prune_ok
+        # DRAW CONTEMPT (new in v5): when we are clearly ahead, a repetition, 50-move
+        # draw or stalemate is scored slightly below 0 for us, so the search prefers
+        # any other move that keeps the advantage instead of drifting into a draw.
+        # When we are not clearly ahead, a draw is worth exactly 0 as before.
+        if s.prune_ok and evaluate(board) > CONTEMPT_LEAD:
+            s.contempt = -CONTEMPT
         ordered = s.order(board, moves, 0)
         best_move = ordered[0]
         depth = 1
