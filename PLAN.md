@@ -16,6 +16,7 @@
 | Mon 7 | **v2** ✅ | Transposition table (Zobrist key), TT move first, history heuristic, check extension, profile and speed up evaluation and ordering | v2 > v1 over 50+ games |
 | Tue 8 | **v3** ✅ | Evaluation: pawn structure (doubled, isolated, passed), king safety (pawn shield, attackers), mobility (cheap), rooks on open files, tune PSTs | v3 > v2; test vs Stockfish 1320/1500 on the Mac |
 | Wed 9 | **v4** ✅ | PVS, null-move pruning, late move reductions, aspiration windows, delta pruning in quiescence | v4 > v3 at 0.25 s and 0.5 s ✅ |
+| Tue 8 | **v5** ✅ | Mop-up + draw contempt, Texel tuning (tried, dropped), more think time | v5 > v4 at 0.25 s and 0.5 s ✅ |
 | Thu 10 | freeze | Hundreds of games, a slow-machine test (`--time 0.15`), memory check, all variants, README. **Code freeze** | 0 timeouts or crashes, validate passes |
 | Fri 11 | submit | Final validate, read through the code, submit | ✅ |
 | 13–14 | finals | If we make the top 8: adapt the evaluation to the new rule within 24 h | |
@@ -86,6 +87,13 @@ python make_submission.py                                             # build + 
 | 6 Dec | v4 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 119 MB | max move 0.754 s; make_submission.py PASSED |
 
 | 9 Dec | v4 strength ladder (seed 1209, 0.25 s) | Stockfish 1500 / 1800 / 2100 / 2400 | 20 each | 75% / 47.5% / 40% / 17.5% | roughly level with SF ~1800-2000 at this time control; 0 timeouts, max 0.197 s |
+| 8 Dec | v5 | level2, 0.12 s (slow-PC sim) | 10 | 10–0 | max 0.077 s, 0 timeouts |
+| 8 Dec | **v5** (steps 1 + 3; hand-set weights) | v4 (seed 1208) | 200 | +88 =39 -73 (53.8%) | 0.25 s; avg 0.176 s, max 0.216 s, 0 timeouts in 200 games |
+| 8 Dec | **v5** | v4 at 0.5 s (seed 1209) | 40 | +20 =9 -11 (61.3%) | avg 0.348 s, max 0.409 s, 0 timeouts |
+| 8 Dec | v5 / v4 ladder (seed 1209, 2 games at a time) | Stockfish 1500 / 1800 / 2100 / 2400 | 20 each | v5 57.5% / 30% / 22.5% / 12.5%; v4 65% / 55% / 20% / 22.5% | 0 timeouts |
+| 8 Dec | v5 / v4 ladder (seed 1210) | Stockfish 1500 / 1800 | 20 each | v5 77.5% / 27.5%; v4 32.5% / 32.5% | over all 120 ladder games both score 37.9%: the ladder can't separate them at 20 games per level |
+| 8 Dec | v5 | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4–0 ×4, antichess 0–4 (seeds 78/79: 6–2, 5–3, the same as v4) | no crashes or timeouts |
+| 8 Dec | v5 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 137 MB | max move 0.803 s; make_submission.py PASSED |
 Notes: v1 only uses ~0.14 s of the 0.25 s limit (max 0.176 s). There's room to think longer safely (v2).
 
 
@@ -106,3 +114,10 @@ Notes on v4:
 - At 0.25 s we only reach 3-4 plies, so techniques that pay off deeper (PVS, null move, aspiration) gained too little and were dropped; the bigger edge at 0.5 s (62.5%) suggests the finals' 1 s will favour v4 more. Null move (51%) and PVS could be retried at 1 s.
 - Futility and delta pruning only run under standard rules (`PRUNING_VARIANTS`); under any other rule set, including the finals' new rule, they switch off automatically. Re-enable them only after checking the new rule.
 - 50-game matches have about ±7% noise (one sigma): step 3b's 58% came from a change that barely acts at 0.25 s.
+
+Notes on v5:
+- Mop-up is neutral in full games (50% vs v4) but wins clearly in won endgames (`tools/convert.py`: 9/12 converted vs v4's 5/12). Kept for that reason. Only on under standard rules, like the pruning (`MOPUP_ON`).
+- Texel tuning (`tools/selfplay.py`, `tools/tune.py`, log in `tools/texel_result.log`): 220,789 quiet positions from 3,293 self-play games, 204 weights. Held-out error fell only 0.1293 -> 0.1290, weights moved a few cp, and the tuned bot scored 53.5% then 47.5% vs v4. Not kept. Our hand-set weights already fit our own games about as well as this data can show. Ideas if we retry: many more games with fewer positions each (results of one game are strongly correlated), or labels from deeper searches.
+- The weights refactor itself changes nothing: evaluate() is identical to v4 on 22,496 random positions (mop-up off).
+- Time: the biggest gain of v5 (59% vs step 1). Max think stayed <= 0.216 s at 0.25 s over 300+ games, under the 0.23 s target. On a slower arena PC the 80% hard stop still leaves 50 ms + the 50 ms tolerance.
+- Stockfish ladders at 20 games per level are too noisy to compare versions: the same version swung from 32.5% to 77.5% vs SF 1500 between two seeds. Use head-to-head matches of 100+ games.
