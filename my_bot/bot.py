@@ -1,5 +1,5 @@
 """
-Chessbot League 2026 - our bot (v4).
+Chessbot League 2026 - our bot (v5).
 
 How it thinks, in one paragraph:
   get_move() runs ITERATIVE DEEPENING: it searches 1 move deep, then 2, then 3 ...
@@ -44,6 +44,20 @@ New in v4 (a smarter search: skip hopeless lines, look deeper; evaluation unchan
   0.25 s/move: principal variation search 44.5% over 100 games, null-move pruning
   51%, aspiration windows 47%. At our depth of 3-4 plies they gain too little.)
 
+New in v5 (winning won games, using the clock better):
+  * MOP-UP: with a big material lead in a late endgame, the side ahead is rewarded
+    for driving the enemy king to the edge and bringing its own king closer, so
+    K+R vs K, K+B+N vs K etc. are actually mated (see mop_up());
+  * DRAW CONTEMPT: when clearly ahead, a repetition / 50-move draw / stalemate counts
+    as slightly worse than 0, so the bot does not drift into a draw (see get_move());
+  * TIME USE: hard stop at 80% of the limit (was 75%), and a new depth is started more
+    readily, more so when the best move just changed: about 0.18 s per move at 0.25 s
+    instead of 0.14 s;
+  * all evaluation weights are named in one block (see "Evaluation weights"), so
+    they can be tuned. Texel tuning on our own self-play games was tried
+    (tools/selfplay.py, tools/tune.py) but the tuned weights did not beat the
+    hand-set ones (50.5% over 200 games), so the hand-set values are kept.
+
 Rules are never hard-coded: legal moves, checks and game endings all come from
 python-chess, so the bot keeps working if the finals change the rules.
 """
@@ -61,13 +75,15 @@ from chess import BB_SQUARES
 # "_MG" weights count in the middlegame, "_EG" weights in the endgame; evaluate()
 # blends the two by the game phase (a "tapered" evaluation). The derived tables
 # (piece-square tables, blended tables, ...) are built from these weights by
-# init_eval() below. tools/tune.py adjusts these weights (Texel tuning, see the
-# README); the values here are its result, rounded to whole centipawns.
+# init_eval() below. tools/tune.py can fit these weights to the results of our own
+# self-play games (Texel tuning, see the README). The fitted weights did not play
+# better than these hand-set ones in testing (PLAN.md), so the values here are still
+# our own hand-set choices (the same as v4).
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 1, 2, 3, 4, 5, 6
 
 # Piece values, indexed by piece type (the king has no value: both sides always have one).
-VALUE_MG = [0, 80, 316, 356, 476, 1026, 0]
-VALUE_EG = [0, 94, 265, 289, 511, 929, 0]
+VALUE_MG = [0, 82, 317, 357, 477, 1025, 0]
+VALUE_EG = [0, 94, 266, 289, 512, 928, 0]
 
 # Piece-square tables are built from simple rules, not typed-in numbers. Each rule
 # has a weight; the square's "features" used by the rules (White's point of view,
@@ -75,68 +91,68 @@ VALUE_EG = [0, 94, 265, 289, 511, 929, 0]
 #   centre       0 on the edge .. 3 in the four centre squares
 #   centre_files 0 on the a/h file .. 3 on the d/e file
 #   rank         0 .. 7, counted from the piece's own side
-PAWN_ADVANCE_MG = 4          # per rank advanced (rank - 1)
+PAWN_ADVANCE_MG = 6          # per rank advanced (rank - 1)
 PAWN_ADVANCE2_MG = 0         # per (rank - 1)^2: pushing gets more valuable further up
-PAWN_ADVANCE_EG = -6
+PAWN_ADVANCE_EG = 0
 PAWN_ADVANCE2_EG = 4
 PAWN_CENTRE_MG = 5           # per centre_files, for pawns on ranks 3-5 (a centre pawn duo)
-PAWN_CENTRE_EG = 4
-PAWN_DE_HOME_MG = -7        # a d/e pawn still on its starting square blocks the pieces
-KNIGHT_CENTRE_MG = 18        # per centre step: knights love the centre, hate the rim
+PAWN_CENTRE_EG = 0
+PAWN_DE_HOME_MG = -10        # a d/e pawn still on its starting square blocks the pieces
+KNIGHT_CENTRE_MG = 12        # per centre step: knights love the centre, hate the rim
 KNIGHT_CENTRE_EG = 8
-KNIGHT_OUTPOST_MG = 10        # knight on the enemy half of the board (rank >= 5)
-BISHOP_CENTRE_MG = 13
-BISHOP_CENTRE_EG = 12
-BISHOP_GOOD_RANK_MG = 5      # bishop on rank 2 or 5 (long diagonals, safe squares)
-ROOK_SEVENTH_MG = 17         # rook on the 7th rank attacks pawns and cuts off the king
+KNIGHT_OUTPOST_MG = 6        # knight on the enemy half of the board (rank >= 5)
+BISHOP_CENTRE_MG = 6
+BISHOP_CENTRE_EG = 5
+BISHOP_GOOD_RANK_MG = 4      # bishop on rank 2 or 5 (long diagonals, safe squares)
+ROOK_SEVENTH_MG = 15         # rook on the 7th rank attacks pawns and cuts off the king
 ROOK_SEVENTH_EG = 10
-ROOK_BACK_CENTRE_MG = -2      # per centre_files, rook on its back rank (ready for central files)
-QUEEN_CENTRE_MG = 5
-QUEEN_CENTRE_EG = 9
-QUEEN_EARLY_MG = -6          # queen far up the board (rank >= 6) too early is a target
-KING_HOME_MG = 29            # middlegame: king on its back rank ...
-KING_HOME_CENTRE_MG = -8    # ... per centre_files (corners are safer than the middle)
+ROOK_BACK_CENTRE_MG = 3      # per centre_files, rook on its back rank (ready for central files)
+QUEEN_CENTRE_MG = 3
+QUEEN_CENTRE_EG = 6
+QUEEN_EARLY_MG = -8          # queen far up the board (rank >= 6) too early is a target
+KING_HOME_MG = 30            # middlegame: king on its back rank ...
+KING_HOME_CENTRE_MG = -10    # ... per centre_files (corners are safer than the middle)
 KING_RANK_MG = -15           # ... per rank it has walked up the board
-KING_CENTRE_EG = 11          # endgame: per centre step, the king should be active
+KING_CENTRE_EG = 12          # endgame: per centre step, the king should be active
 
-# Rank and file corrections, learned by the tuner on top of the rules above (they
-# started at 0). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
+# Rank and file corrections that the tuner may learn on top of the rules above. All
+# 0 here: the tuned corrections were not kept (see the note at the top of this block). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
 # PST_FILE_*[piece][file pair] (0 = a/h file, 1 = b/g, 2 = c/f, 3 = d/e) are simply
 # added to the square's bonus: bonus(sq) = rules(sq) + RANK[rank] + FILE[file pair].
 PST_RANK_MG = [
     [0, 0, 0, 0, 0, 0, 0, 0],                   # -
-    [0, -2, 2, -4, 1, -1, 1, 0],                # pawn
-    [-4, -3, -1, 2, 3, 1, 0, 0],                # knight
-    [-3, -1, -2, 2, 2, 2, 0, -1],               # bishop
-    [-2, 0, -2, 0, 1, 1, 2, 0],                 # rook
-    [2, -2, 0, 0, 0, 0, 1, 1],                  # queen
-    [-1, 1, 0, 0, 0, 0, 0, 0],                  # king
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # pawn
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # knight
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # bishop
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # rook
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # queen
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # king
 ]
 PST_RANK_EG = [
     [0, 0, 0, 0, 0, 0, 0, 0],                   # -
-    [0, 3, 2, -3, -2, 0, 1, 0],                 # pawn
-    [-1, 0, 0, 1, 0, 0, -1, 0],                 # knight
-    [-1, -1, 0, 1, 1, 1, -1, -1],               # bishop
-    [0, -2, -2, 1, 2, 0, 0, 0],                 # rook
-    [0, -1, 0, 1, 0, 1, 1, 1],                  # queen
-    [-2, 1, 2, -2, 0, 0, 0, 0],                 # king
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # pawn
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # knight
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # bishop
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # rook
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # queen
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # king
 ]
 PST_FILE_MG = [
     [0, 0, 0, 0],                               # -
-    [0, -1, -4, 2],                             # pawn
-    [-4, 4, -5, 3],                             # knight
-    [-1, 3, 0, -3],                             # bishop
-    [1, -1, -1, 0],                             # rook
-    [-4, 1, 2, 2],                              # queen
-    [0, 2, 1, -3],                              # king
+    [0, 0, 0, 0],                               # pawn
+    [0, 0, 0, 0],                               # knight
+    [0, 0, 0, 0],                               # bishop
+    [0, 0, 0, 0],                               # rook
+    [0, 0, 0, 0],                               # queen
+    [0, 0, 0, 0],                               # king
 ]
 PST_FILE_EG = [
     [0, 0, 0, 0],                               # -
-    [4, 1, 0, -5],                              # pawn
-    [-2, 2, 0, -1],                             # knight
-    [-1, 0, 0, 1],                              # bishop
-    [-2, 1, -1, 1],                             # rook
-    [0, 0, 1, 1],                               # queen
+    [0, 0, 0, 0],                               # pawn
+    [0, 0, 0, 0],                               # knight
+    [0, 0, 0, 0],                               # bishop
+    [0, 0, 0, 0],                               # rook
+    [0, 0, 0, 0],                               # queen
     [0, 0, 0, 0],                               # king
 ]
 
@@ -146,34 +162,31 @@ BISHOP_PAIR_EG = 50
 
 # Pawn structure (see _pawn_side): passed-pawn bonus by rank (0 = own back rank;
 # ranks 0 and 7 cannot hold a pawn), and penalties per doubled / isolated pawn.
-PASSED_MG = [0, 1, 5, 11, 20, 35, 56, 0]
-PASSED_EG = [0, 0, 11, 20, 37, 61, 91, 0]
-DOUBLED_MG = -11
+PASSED_MG = [0, 0, 5, 10, 20, 35, 55, 0]
+PASSED_EG = [0, 0, 10, 20, 35, 60, 90, 0]
+DOUBLED_MG = -10
 DOUBLED_EG = -20
-ISOLATED_MG = -5
-ISOLATED_EG = -3
+ISOLATED_MG = -10
+ISOLATED_EG = -10
 
 # Rooks on open files (no pawns) and half-open files (no own pawn).
-ROOK_OPEN_MG = 28
-ROOK_OPEN_EG = 11
-ROOK_HALF_OPEN_MG = 17
-ROOK_HALF_OPEN_EG = 7
+ROOK_OPEN_MG = 25
+ROOK_OPEN_EG = 10
+ROOK_HALF_OPEN_MG = 12
+ROOK_HALF_OPEN_EG = 6
 
 # King safety (middlegame only, see king_safety): pawn shield per pawn 1 / 2 ranks in
 # front of the king, and "attack units" per enemy piece type attacking the king zone
 # (in quarters: the penalty is units * ATTACK_SCALE[number of attackers] / 4).
-SHIELD_NEAR = 15
-SHIELD_FAR = 7
-ATTACK_UNITS = [0, 0, 12, 8, 10, 19, 0]                # N, B = 8 (2 units), R = 12, Q = 20
+SHIELD_NEAR = 12
+SHIELD_FAR = 6
+ATTACK_UNITS = [0, 0, 8, 8, 12, 20, 0]                # N, B = 8 (2 units), R = 12, Q = 20
 ATTACK_SCALE = [0, 0, 8, 12, 15, 17, 18, 19, 20]      # not tuned: shape of the "many attackers" curve
 
 # Mop-up (see mop_up): bonus per step of the losing king's distance from the centre,
 # and per step the kings are closer together.
-MOPUP_EDGE = 11
-MOPUP_CLOSE = 3
-
-# Tempo: a small bonus for the side to move (it gets to act first).
-TEMPO = 0
+MOPUP_EDGE = 10
+MOPUP_CLOSE = 4
 
 # Names of all tuned weights, for tools/tune.py (lists are tuned element by element).
 TUNED_WEIGHTS = [
@@ -190,7 +203,7 @@ TUNED_WEIGHTS = [
     "PASSED_MG", "PASSED_EG", "DOUBLED_MG", "DOUBLED_EG", "ISOLATED_MG", "ISOLATED_EG",
     "ROOK_OPEN_MG", "ROOK_OPEN_EG", "ROOK_HALF_OPEN_MG", "ROOK_HALF_OPEN_EG",
     "SHIELD_NEAR", "SHIELD_FAR", "ATTACK_UNITS",
-    "MOPUP_EDGE", "MOPUP_CLOSE", "TEMPO",
+    "MOPUP_EDGE", "MOPUP_CLOSE",
 ]
 
 # How much each piece counts towards "middlegame-ness" (24 = all pieces on board).
@@ -559,7 +572,7 @@ def evaluate(board):
     # Mop-up (new in v5): only in late endgames, and only under rules where it is known to help.
     if phase <= MOPUP_MAX_PHASE and MOPUP_ON[0]:
         score += mop_up(board, kings & occ_w, kings & occ_b)
-    return (score if board.turn == chess.WHITE else -score) + TEMPO
+    return score if board.turn == chess.WHITE else -score
 
 
 # ---------------------------------------------------------------------------
@@ -954,9 +967,16 @@ class Searcher:
         return best, [m for _, m in scored]
 
 
+# TIME USE (v5). Hard stop: TIME_HARD of the limit, and at least TIME_MARGIN seconds
+# before it (at 0.25 s: 0.200 s; v4 stopped at 75%, 0.1875 s).
+TIME_HARD = 0.80
+TIME_MARGIN = 0.05
 # Start a new depth only if this fraction of its predicted time still fits in the budget.
-# (v2 used 0.5; v3 uses 0.4, so a new depth is started a little more often.)
-TIME_START_FRACTION = 0.4
+# (v2 used 0.5, v3/v4 0.4; v5 FRAC_START, so a new depth is started more often.)
+# If the best move CHANGED in the last depth, the position is unclear and one more
+# depth is worth more, so the bar is lower still (FRAC_UNSTABLE).
+TIME_START_FRACTION = 0.25
+TIME_START_UNSTABLE = 0.15
 
 # Draw contempt (new in v5): with a lead of more than CONTEMPT_LEAD centipawns at the
 # root, a draw counts as -CONTEMPT for us (a fifth of a pawn).
@@ -982,8 +1002,8 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
             TT.clear()
             _tt_variant = variant
         # Hard stop well inside the limit (the arena PC may be slower than ours):
-        # 75% of the limit, and always at least 60 ms before it (at 0.25 s: 0.1875 s).
-        budget = max(0.02, min(time_limit * 0.75, time_limit - 0.06))
+        # 80% of the limit, and always at least 50 ms before it (at 0.25 s: 0.200 s).
+        budget = max(0.02, min(time_limit * TIME_HARD, time_limit - TIME_MARGIN))
         s = Searcher()
         s.deadline = start + budget
         s.set_game(board)
@@ -1000,6 +1020,7 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
         best_move = ordered[0]
         depth = 1
         prev_iter_time = 0.0
+        prev_best = None
         while depth < 64:
             iter_start = time.perf_counter()
             try:
@@ -1012,21 +1033,26 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
                 if s.root_best is not None:
                     best_move = s.root_best
                 break
-            best_move = ordered[0]
+            changed = prev_best is not None and ordered[0] != prev_best
+            prev_best = best_move = ordered[0]
             LAST_INFO.update(depth=depth, nodes=s.nodes)
             if abs(score) > MATE_BOUND:          # forced mate found, no need to look deeper
                 break
             # Should we start the next depth? Each depth takes a few times longer than
             # the one before ("growth"; measured from the last two depths). Start it only
-            # if 40% of its predicted time still fits: enough to search most of the first
-            # (best) root move, which takes about half of the whole iteration. If the clock
-            # stops it early, root_best still lets an improved move be played (see above).
+            # if TIME_START_FRACTION (25%; 15% if the best move just changed) of its
+            # predicted time still fits. (v4 used 40%: enough to search most of the first
+            # (best) root move, which takes about half of the whole iteration.) A started
+            # depth that the clock stops early is not wasted: root_best still lets an
+            # improved move be played (see above). A best move that changed means the
+            # position is unclear, so one more depth is worth more there.
             now = time.perf_counter()
             iter_time = now - iter_start
             growth = 4.0
             if prev_iter_time > 0.001:
                 growth = min(8.0, max(2.0, iter_time / prev_iter_time))
-            if (now - start) + iter_time * growth * TIME_START_FRACTION > budget:
+            fraction = TIME_START_UNSTABLE if changed else TIME_START_FRACTION
+            if (now - start) + iter_time * growth * fraction > budget:
                 break
             prev_iter_time = iter_time
             depth += 1
