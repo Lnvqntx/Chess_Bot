@@ -99,6 +99,47 @@ KING_HOME_CENTRE_MG = -10    # ... per centre_files (corners are safer than the 
 KING_RANK_MG = -15           # ... per rank it has walked up the board
 KING_CENTRE_EG = 12          # endgame: per centre step, the king should be active
 
+# Rank and file corrections, learned by the tuner on top of the rules above (they
+# started at 0). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
+# PST_FILE_*[piece][file pair] (0 = a/h file, 1 = b/g, 2 = c/f, 3 = d/e) are simply
+# added to the square's bonus: bonus(sq) = rules(sq) + RANK[rank] + FILE[file pair].
+PST_RANK_MG = [
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # -
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # pawn
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # knight
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # bishop
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # rook
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # queen
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # king
+]
+PST_RANK_EG = [
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # -
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # pawn
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # knight
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # bishop
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # rook
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # queen
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # king
+]
+PST_FILE_MG = [
+    [0, 0, 0, 0],                               # -
+    [0, 0, 0, 0],                               # pawn
+    [0, 0, 0, 0],                               # knight
+    [0, 0, 0, 0],                               # bishop
+    [0, 0, 0, 0],                               # rook
+    [0, 0, 0, 0],                               # queen
+    [0, 0, 0, 0],                               # king
+]
+PST_FILE_EG = [
+    [0, 0, 0, 0],                               # -
+    [0, 0, 0, 0],                               # pawn
+    [0, 0, 0, 0],                               # knight
+    [0, 0, 0, 0],                               # bishop
+    [0, 0, 0, 0],                               # rook
+    [0, 0, 0, 0],                               # queen
+    [0, 0, 0, 0],                               # king
+]
+
 # Bishop pair (two bishops cover both square colours).
 BISHOP_PAIR_MG = 30
 BISHOP_PAIR_EG = 50
@@ -141,6 +182,7 @@ TUNED_WEIGHTS = [
     "ROOK_SEVENTH_MG", "ROOK_SEVENTH_EG", "ROOK_BACK_CENTRE_MG",
     "QUEEN_CENTRE_MG", "QUEEN_CENTRE_EG", "QUEEN_EARLY_MG",
     "KING_HOME_MG", "KING_HOME_CENTRE_MG", "KING_RANK_MG", "KING_CENTRE_EG",
+    "PST_RANK_MG", "PST_RANK_EG", "PST_FILE_MG", "PST_FILE_EG",
     "BISHOP_PAIR_MG", "BISHOP_PAIR_EG",
     "PASSED_MG", "PASSED_EG", "DOUBLED_MG", "DOUBLED_EG", "ISOLATED_MG", "ISOLATED_EG",
     "ROOK_OPEN_MG", "ROOK_OPEN_EG", "ROOK_HALF_OPEN_MG", "ROOK_HALF_OPEN_EG",
@@ -183,6 +225,9 @@ def _square_tables():
         eg[QUEEN][sq] = QUEEN_CENTRE_EG * c
         mg[KING][sq] = (KING_HOME_MG + KING_HOME_CENTRE_MG * cf) if r == 0 else KING_RANK_MG * r
         eg[KING][sq] = KING_CENTRE_EG * c
+        for p in range(1, 7):
+            mg[p][sq] += PST_RANK_MG[p][r] + PST_FILE_MG[p][3 - cf]
+            eg[p][sq] += PST_RANK_EG[p][r] + PST_FILE_EG[p][3 - cf]
     return mg, eg
 
 

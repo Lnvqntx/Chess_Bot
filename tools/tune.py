@@ -55,14 +55,24 @@ def load_bot(path):
     return mod
 
 
+PIECE_NAMES = ["-", "pawn", "knight", "bishop", "rook", "queen", "king"]
+
+
 def weight_slots(bot):
-    """List of (name, index or None) for every tuned number. List weights are tuned
-    element by element, skipping entries that can never be used (king value, passed
-    pawns on ranks 0/7, attack units of pawns and kings)."""
+    """List of (name, index) for every tuned number: index is None for a plain number,
+    i for a list, (piece, i) for a per-piece table. Lists are tuned element by element,
+    skipping entries that can never be used (king value, passed pawns on ranks 0/7,
+    attack units of pawns and kings, pawns on ranks 0/7)."""
     slots = []
     for name in bot.TUNED_WEIGHTS:
         v = getattr(bot, name)
-        if isinstance(v, list):
+        if name.startswith("PST_"):
+            for p in range(1, 7):
+                for i in range(len(v[p])):
+                    if p == 1 and name.startswith("PST_RANK") and not 1 <= i <= 6:
+                        continue
+                    slots.append((name, (p, i)))
+        elif isinstance(v, list):
             for i in range(len(v)):
                 if name.startswith("VALUE") and not 1 <= i <= 5:
                     continue
@@ -79,15 +89,39 @@ def weight_slots(bot):
 def get_w(bot, slot):
     name, i = slot
     v = getattr(bot, name)
-    return v[i] if i is not None else v
+    if i is None:
+        return v
+    if isinstance(i, tuple):
+        return v[i[0]][i[1]]
+    return v[i]
 
 
 def set_w(bot, slot, value):
     name, i = slot
     if i is None:
         setattr(bot, name, value)
+    elif isinstance(i, tuple):
+        getattr(bot, name)[i[0]][i[1]] = value
     else:
         getattr(bot, name)[i] = value
+
+
+def slot_label(slot):
+    name, i = slot
+    if i is None:
+        return name
+    if isinstance(i, tuple):
+        return f"{name}[{PIECE_NAMES[i[0]]}][{i[1]}]"
+    return f"{name}[{i}]"
+
+
+def format_table(name, rows):
+    """A per-piece table as a multi-line Python literal (the form bot.py uses)."""
+    lines = [f"{name} = ["]
+    for p, row in enumerate(rows):
+        lines.append(f"    {list(row)},".ljust(48) + f"# {PIECE_NAMES[p]}")
+    lines.append("]")
+    return "\n".join(lines)
 
 
 def white_evals(bot, boards):
@@ -177,12 +211,19 @@ def write_back(path, bot, slots, w):
         name, i = s
         if i is None:
             values[name] = int(round(x))
+        elif isinstance(i, tuple):
+            values.setdefault(name, [list(r) for r in getattr(bot, name)])[i[0]][i[1]] = int(round(x))
         else:
             values.setdefault(name, list(getattr(bot, name)))[i] = int(round(x))
     for name, val in values.items():
-        pat = re.compile(rf"^{name} = (\[[^\]]*\]|-?\d+)", re.M)
+        if name.startswith("PST_"):
+            pat = re.compile(rf"^{name} = \[\n.*?^\]", re.M | re.S)
+            new = format_table(name, val)
+        else:
+            pat = re.compile(rf"^{name} = (\[[^\]]*\]|-?\d+)", re.M)
+            new = f"{name} = {val}"
         assert len(pat.findall(text)) == 1, name
-        text = pat.sub(f"{name} = {val}", text)
+        text = pat.sub(lambda _: new, text)
     Path(path).write_text(text)
 
 
@@ -230,13 +271,12 @@ def main():
     wr = np.round(w)
     print(f"after tuning (rounded): train {mse(Xtr @ wr, ytr, K):.6f}, held-out {mse(Xva @ wr, yva, K):.6f}")
 
-    print("\nweight                    old      new")
+    print("\nweight                          old      new")
     for s, a, b in zip(slots, w0, wr):
-        name = s[0] + (f"[{s[1]}]" if s[1] is not None else "")
-        print(f"  {name:22} {a:7.0f}  {b:7.0f}")
+        print(f"  {slot_label(s):28} {a:7.0f}  {b:7.0f}")
     out = Path(args.data).with_suffix(".tuned.json")
-    out.write_text(json.dumps({"K": K, "weights": {f"{s[0]}{'' if s[1] is None else [s[1]]}": float(x)
-                                                   for s, x in zip(slots, w)}}, indent=1))
+    out.write_text(json.dumps({"K": K, "weights": {slot_label(s): float(x) for s, x in zip(slots, w)}},
+                              indent=1))
     if args.write:
         write_back(args.bot, bot, slots, wr)
         print(f"written into {args.bot}")
