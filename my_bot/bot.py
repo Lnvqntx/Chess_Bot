@@ -951,9 +951,16 @@ class Searcher:
         return best, [m for _, m in scored]
 
 
+# TIME USE (v5). Hard stop: TIME_HARD of the limit, and at least TIME_MARGIN seconds
+# before it (at 0.25 s: 0.200 s; v4 stopped at 75%, 0.1875 s).
+TIME_HARD = 0.80
+TIME_MARGIN = 0.05
 # Start a new depth only if this fraction of its predicted time still fits in the budget.
-# (v2 used 0.5; v3 uses 0.4, so a new depth is started a little more often.)
-TIME_START_FRACTION = 0.4
+# (v2 used 0.5, v3/v4 0.4; v5 FRAC_START, so a new depth is started more often.)
+# If the best move CHANGED in the last depth, the position is unclear and one more
+# depth is worth more, so the bar is lower still (FRAC_UNSTABLE).
+TIME_START_FRACTION = 0.25
+TIME_START_UNSTABLE = 0.15
 
 # Draw contempt (new in v5): with a lead of more than CONTEMPT_LEAD centipawns at the
 # root, a draw counts as -CONTEMPT for us (a fifth of a pawn).
@@ -979,8 +986,8 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
             TT.clear()
             _tt_variant = variant
         # Hard stop well inside the limit (the arena PC may be slower than ours):
-        # 75% of the limit, and always at least 60 ms before it (at 0.25 s: 0.1875 s).
-        budget = max(0.02, min(time_limit * 0.75, time_limit - 0.06))
+        # 80% of the limit, and always at least 50 ms before it (at 0.25 s: 0.200 s).
+        budget = max(0.02, min(time_limit * TIME_HARD, time_limit - TIME_MARGIN))
         s = Searcher()
         s.deadline = start + budget
         s.set_game(board)
@@ -997,6 +1004,7 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
         best_move = ordered[0]
         depth = 1
         prev_iter_time = 0.0
+        prev_best = None
         while depth < 64:
             iter_start = time.perf_counter()
             try:
@@ -1009,21 +1017,26 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
                 if s.root_best is not None:
                     best_move = s.root_best
                 break
-            best_move = ordered[0]
+            changed = prev_best is not None and ordered[0] != prev_best
+            prev_best = best_move = ordered[0]
             LAST_INFO.update(depth=depth, nodes=s.nodes)
             if abs(score) > MATE_BOUND:          # forced mate found, no need to look deeper
                 break
             # Should we start the next depth? Each depth takes a few times longer than
             # the one before ("growth"; measured from the last two depths). Start it only
-            # if 40% of its predicted time still fits: enough to search most of the first
-            # (best) root move, which takes about half of the whole iteration. If the clock
-            # stops it early, root_best still lets an improved move be played (see above).
+            # if TIME_START_FRACTION (25%; 15% if the best move just changed) of its
+            # predicted time still fits. (v4 used 40%: enough to search most of the first
+            # (best) root move, which takes about half of the whole iteration.) A started
+            # depth that the clock stops early is not wasted: root_best still lets an
+            # improved move be played (see above). A best move that changed means the
+            # position is unclear, so one more depth is worth more there.
             now = time.perf_counter()
             iter_time = now - iter_start
             growth = 4.0
             if prev_iter_time > 0.001:
                 growth = min(8.0, max(2.0, iter_time / prev_iter_time))
-            if (now - start) + iter_time * growth * TIME_START_FRACTION > budget:
+            fraction = TIME_START_UNSTABLE if changed else TIME_START_FRACTION
+            if (now - start) + iter_time * growth * fraction > budget:
                 break
             prev_iter_time = iter_time
             depth += 1
