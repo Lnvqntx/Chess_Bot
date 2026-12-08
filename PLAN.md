@@ -85,6 +85,7 @@ python make_submission.py                                             # build + 
 | 6 Dec | v4 | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4–0 ×4, antichess 3–1 | no crashes |
 | 6 Dec | v4 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 119 MB | max move 0.754 s; make_submission.py PASSED |
 
+| 9 Dec | v4 strength ladder (seed 1209, 0.25 s) | Stockfish 1500 / 1800 / 2100 / 2400 | 20 each | 75% / 47.5% / 40% / 17.5% | roughly level with SF ~1800-2000 at this time control; 0 timeouts, max 0.197 s |
 Notes: v1 only uses ~0.14 s of the 0.25 s limit (max 0.176 s). There's room to think longer safely (v2).
 
 
