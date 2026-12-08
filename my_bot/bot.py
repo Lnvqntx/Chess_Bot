@@ -1,5 +1,5 @@
 """
-Chessbot League 2026 - our bot (v4).
+Chessbot League 2026 - our bot (v5).
 
 How it thinks, in one paragraph:
   get_move() runs ITERATIVE DEEPENING: it searches 1 move deep, then 2, then 3 ...
@@ -44,6 +44,20 @@ New in v4 (a smarter search: skip hopeless lines, look deeper; evaluation unchan
   0.25 s/move: principal variation search 44.5% over 100 games, null-move pruning
   51%, aspiration windows 47%. At our depth of 3-4 plies they gain too little.)
 
+New in v5 (winning won games, using the clock better):
+  * MOP-UP: with a big material lead in a late endgame, the side ahead is rewarded
+    for driving the enemy king to the edge and bringing its own king closer, so
+    K+R vs K, K+B+N vs K etc. are actually mated (see mop_up());
+  * DRAW CONTEMPT: when clearly ahead, a repetition / 50-move draw / stalemate counts
+    as slightly worse than 0, so the bot does not drift into a draw (see get_move());
+  * TIME USE: hard stop at 80% of the limit (was 75%), and a new depth is started more
+    readily, more so when the best move just changed: about 0.18 s per move at 0.25 s
+    instead of 0.14 s;
+  * all evaluation weights are named in one block (see "Evaluation weights"), so
+    they can be tuned. Texel tuning on our own self-play games was tried
+    (tools/selfplay.py, tools/tune.py) but the tuned weights did not beat the
+    hand-set ones (50.5% over 200 games), so the hand-set values are kept.
+
 Rules are never hard-coded: legal moves, checks and game endings all come from
 python-chess, so the bot keeps working if the finals change the rules.
 """
@@ -61,8 +75,10 @@ from chess import BB_SQUARES
 # "_MG" weights count in the middlegame, "_EG" weights in the endgame; evaluate()
 # blends the two by the game phase (a "tapered" evaluation). The derived tables
 # (piece-square tables, blended tables, ...) are built from these weights by
-# init_eval() below. tools/tune.py adjusts these weights (Texel tuning, see the
-# README); the values here are its result, rounded to whole centipawns.
+# init_eval() below. tools/tune.py can fit these weights to the results of our own
+# self-play games (Texel tuning, see the README). The fitted weights did not play
+# better than these hand-set ones in testing (PLAN.md), so the values here are still
+# our own hand-set choices (the same as v4).
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 1, 2, 3, 4, 5, 6
 
 # Piece values, indexed by piece type (the king has no value: both sides always have one).
@@ -99,8 +115,8 @@ KING_HOME_CENTRE_MG = -10    # ... per centre_files (corners are safer than the 
 KING_RANK_MG = -15           # ... per rank it has walked up the board
 KING_CENTRE_EG = 12          # endgame: per centre step, the king should be active
 
-# Rank and file corrections, learned by the tuner on top of the rules above (they
-# started at 0). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
+# Rank and file corrections that the tuner may learn on top of the rules above. All
+# 0 here: the tuned corrections were not kept (see the note at the top of this block). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
 # PST_FILE_*[piece][file pair] (0 = a/h file, 1 = b/g, 2 = c/f, 3 = d/e) are simply
 # added to the square's bonus: bonus(sq) = rules(sq) + RANK[rank] + FILE[file pair].
 PST_RANK_MG = [
