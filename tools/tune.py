@@ -236,6 +236,7 @@ def main():
     ap.add_argument("--l2", type=float, default=1e-4)
     ap.add_argument("--max", type=int, default=0, help="use at most this many positions (0 = all)")
     ap.add_argument("--write", action="store_true", help="write the tuned weights into --bot")
+    ap.add_argument("--cache", help="save / reuse the feature matrix in this .npy file (same data and bot layout)")
     args = ap.parse_args()
 
     # Load positions (duplicates removed), shuffle, hold out 10%.
@@ -256,7 +257,13 @@ def main():
     bot.MOPUP_ON[0] = True
     slots = weight_slots(bot)
     print(f"{len(slots)} weights to tune")
-    X = feature_matrix(bot, slots, boards)
+    if args.cache and Path(args.cache).exists():
+        X = np.load(args.cache)
+        assert X.shape == (len(boards), len(slots)), "cache does not match: delete it"
+    else:
+        X = feature_matrix(bot, slots, boards)
+        if args.cache:
+            np.save(args.cache, X)
     w0 = np.array([get_w(bot, s) for s in slots], dtype=np.float64)
     e0 = white_evals(bot, boards)
     print(f"check: features @ weights vs evaluate(): max diff {np.abs(X @ w0 - e0).max():.2f} cp")
