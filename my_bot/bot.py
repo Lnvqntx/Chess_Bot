@@ -66,8 +66,8 @@ from chess import BB_SQUARES
 PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 1, 2, 3, 4, 5, 6
 
 # Piece values, indexed by piece type (the king has no value: both sides always have one).
-VALUE_MG = [0, 80, 316, 356, 476, 1026, 0]
-VALUE_EG = [0, 94, 265, 289, 511, 929, 0]
+VALUE_MG = [0, 82, 317, 357, 477, 1025, 0]
+VALUE_EG = [0, 94, 266, 289, 512, 928, 0]
 
 # Piece-square tables are built from simple rules, not typed-in numbers. Each rule
 # has a weight; the square's "features" used by the rules (White's point of view,
@@ -75,29 +75,29 @@ VALUE_EG = [0, 94, 265, 289, 511, 929, 0]
 #   centre       0 on the edge .. 3 in the four centre squares
 #   centre_files 0 on the a/h file .. 3 on the d/e file
 #   rank         0 .. 7, counted from the piece's own side
-PAWN_ADVANCE_MG = 4          # per rank advanced (rank - 1)
+PAWN_ADVANCE_MG = 6          # per rank advanced (rank - 1)
 PAWN_ADVANCE2_MG = 0         # per (rank - 1)^2: pushing gets more valuable further up
-PAWN_ADVANCE_EG = -6
+PAWN_ADVANCE_EG = 0
 PAWN_ADVANCE2_EG = 4
 PAWN_CENTRE_MG = 5           # per centre_files, for pawns on ranks 3-5 (a centre pawn duo)
-PAWN_CENTRE_EG = 4
-PAWN_DE_HOME_MG = -7        # a d/e pawn still on its starting square blocks the pieces
-KNIGHT_CENTRE_MG = 18        # per centre step: knights love the centre, hate the rim
+PAWN_CENTRE_EG = 0
+PAWN_DE_HOME_MG = -10        # a d/e pawn still on its starting square blocks the pieces
+KNIGHT_CENTRE_MG = 12        # per centre step: knights love the centre, hate the rim
 KNIGHT_CENTRE_EG = 8
-KNIGHT_OUTPOST_MG = 10        # knight on the enemy half of the board (rank >= 5)
-BISHOP_CENTRE_MG = 13
-BISHOP_CENTRE_EG = 12
-BISHOP_GOOD_RANK_MG = 5      # bishop on rank 2 or 5 (long diagonals, safe squares)
-ROOK_SEVENTH_MG = 17         # rook on the 7th rank attacks pawns and cuts off the king
+KNIGHT_OUTPOST_MG = 6        # knight on the enemy half of the board (rank >= 5)
+BISHOP_CENTRE_MG = 6
+BISHOP_CENTRE_EG = 5
+BISHOP_GOOD_RANK_MG = 4      # bishop on rank 2 or 5 (long diagonals, safe squares)
+ROOK_SEVENTH_MG = 15         # rook on the 7th rank attacks pawns and cuts off the king
 ROOK_SEVENTH_EG = 10
-ROOK_BACK_CENTRE_MG = -2      # per centre_files, rook on its back rank (ready for central files)
-QUEEN_CENTRE_MG = 5
-QUEEN_CENTRE_EG = 9
-QUEEN_EARLY_MG = -6          # queen far up the board (rank >= 6) too early is a target
-KING_HOME_MG = 29            # middlegame: king on its back rank ...
-KING_HOME_CENTRE_MG = -8    # ... per centre_files (corners are safer than the middle)
+ROOK_BACK_CENTRE_MG = 3      # per centre_files, rook on its back rank (ready for central files)
+QUEEN_CENTRE_MG = 3
+QUEEN_CENTRE_EG = 6
+QUEEN_EARLY_MG = -8          # queen far up the board (rank >= 6) too early is a target
+KING_HOME_MG = 30            # middlegame: king on its back rank ...
+KING_HOME_CENTRE_MG = -10    # ... per centre_files (corners are safer than the middle)
 KING_RANK_MG = -15           # ... per rank it has walked up the board
-KING_CENTRE_EG = 11          # endgame: per centre step, the king should be active
+KING_CENTRE_EG = 12          # endgame: per centre step, the king should be active
 
 # Rank and file corrections, learned by the tuner on top of the rules above (they
 # started at 0). PST_RANK_*[piece][rank] (rank 0 = own back rank) and
@@ -105,38 +105,38 @@ KING_CENTRE_EG = 11          # endgame: per centre step, the king should be acti
 # added to the square's bonus: bonus(sq) = rules(sq) + RANK[rank] + FILE[file pair].
 PST_RANK_MG = [
     [0, 0, 0, 0, 0, 0, 0, 0],                   # -
-    [0, -2, 2, -4, 1, -1, 1, 0],                # pawn
-    [-4, -3, -1, 2, 3, 1, 0, 0],                # knight
-    [-3, -1, -2, 2, 2, 2, 0, -1],               # bishop
-    [-2, 0, -2, 0, 1, 1, 2, 0],                 # rook
-    [2, -2, 0, 0, 0, 0, 1, 1],                  # queen
-    [-1, 1, 0, 0, 0, 0, 0, 0],                  # king
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # pawn
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # knight
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # bishop
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # rook
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # queen
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # king
 ]
 PST_RANK_EG = [
     [0, 0, 0, 0, 0, 0, 0, 0],                   # -
-    [0, 3, 2, -3, -2, 0, 1, 0],                 # pawn
-    [-1, 0, 0, 1, 0, 0, -1, 0],                 # knight
-    [-1, -1, 0, 1, 1, 1, -1, -1],               # bishop
-    [0, -2, -2, 1, 2, 0, 0, 0],                 # rook
-    [0, -1, 0, 1, 0, 1, 1, 1],                  # queen
-    [-2, 1, 2, -2, 0, 0, 0, 0],                 # king
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # pawn
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # knight
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # bishop
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # rook
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # queen
+    [0, 0, 0, 0, 0, 0, 0, 0],                   # king
 ]
 PST_FILE_MG = [
     [0, 0, 0, 0],                               # -
-    [0, -1, -4, 2],                             # pawn
-    [-4, 4, -5, 3],                             # knight
-    [-1, 3, 0, -3],                             # bishop
-    [1, -1, -1, 0],                             # rook
-    [-4, 1, 2, 2],                              # queen
-    [0, 2, 1, -3],                              # king
+    [0, 0, 0, 0],                               # pawn
+    [0, 0, 0, 0],                               # knight
+    [0, 0, 0, 0],                               # bishop
+    [0, 0, 0, 0],                               # rook
+    [0, 0, 0, 0],                               # queen
+    [0, 0, 0, 0],                               # king
 ]
 PST_FILE_EG = [
     [0, 0, 0, 0],                               # -
-    [4, 1, 0, -5],                              # pawn
-    [-2, 2, 0, -1],                             # knight
-    [-1, 0, 0, 1],                              # bishop
-    [-2, 1, -1, 1],                             # rook
-    [0, 0, 1, 1],                               # queen
+    [0, 0, 0, 0],                               # pawn
+    [0, 0, 0, 0],                               # knight
+    [0, 0, 0, 0],                               # bishop
+    [0, 0, 0, 0],                               # rook
+    [0, 0, 0, 0],                               # queen
     [0, 0, 0, 0],                               # king
 ]
 
@@ -146,34 +146,31 @@ BISHOP_PAIR_EG = 50
 
 # Pawn structure (see _pawn_side): passed-pawn bonus by rank (0 = own back rank;
 # ranks 0 and 7 cannot hold a pawn), and penalties per doubled / isolated pawn.
-PASSED_MG = [0, 1, 5, 11, 20, 35, 56, 0]
-PASSED_EG = [0, 0, 11, 20, 37, 61, 91, 0]
-DOUBLED_MG = -11
+PASSED_MG = [0, 0, 5, 10, 20, 35, 55, 0]
+PASSED_EG = [0, 0, 10, 20, 35, 60, 90, 0]
+DOUBLED_MG = -10
 DOUBLED_EG = -20
-ISOLATED_MG = -5
-ISOLATED_EG = -3
+ISOLATED_MG = -10
+ISOLATED_EG = -10
 
 # Rooks on open files (no pawns) and half-open files (no own pawn).
-ROOK_OPEN_MG = 28
-ROOK_OPEN_EG = 11
-ROOK_HALF_OPEN_MG = 17
-ROOK_HALF_OPEN_EG = 7
+ROOK_OPEN_MG = 25
+ROOK_OPEN_EG = 10
+ROOK_HALF_OPEN_MG = 12
+ROOK_HALF_OPEN_EG = 6
 
 # King safety (middlegame only, see king_safety): pawn shield per pawn 1 / 2 ranks in
 # front of the king, and "attack units" per enemy piece type attacking the king zone
 # (in quarters: the penalty is units * ATTACK_SCALE[number of attackers] / 4).
-SHIELD_NEAR = 15
-SHIELD_FAR = 7
-ATTACK_UNITS = [0, 0, 12, 8, 10, 19, 0]                # N, B = 8 (2 units), R = 12, Q = 20
+SHIELD_NEAR = 12
+SHIELD_FAR = 6
+ATTACK_UNITS = [0, 0, 8, 8, 12, 20, 0]                # N, B = 8 (2 units), R = 12, Q = 20
 ATTACK_SCALE = [0, 0, 8, 12, 15, 17, 18, 19, 20]      # not tuned: shape of the "many attackers" curve
 
 # Mop-up (see mop_up): bonus per step of the losing king's distance from the centre,
 # and per step the kings are closer together.
-MOPUP_EDGE = 11
-MOPUP_CLOSE = 3
-
-# Tempo: a small bonus for the side to move (it gets to act first).
-TEMPO = 0
+MOPUP_EDGE = 10
+MOPUP_CLOSE = 4
 
 # Names of all tuned weights, for tools/tune.py (lists are tuned element by element).
 TUNED_WEIGHTS = [
@@ -190,7 +187,7 @@ TUNED_WEIGHTS = [
     "PASSED_MG", "PASSED_EG", "DOUBLED_MG", "DOUBLED_EG", "ISOLATED_MG", "ISOLATED_EG",
     "ROOK_OPEN_MG", "ROOK_OPEN_EG", "ROOK_HALF_OPEN_MG", "ROOK_HALF_OPEN_EG",
     "SHIELD_NEAR", "SHIELD_FAR", "ATTACK_UNITS",
-    "MOPUP_EDGE", "MOPUP_CLOSE", "TEMPO",
+    "MOPUP_EDGE", "MOPUP_CLOSE",
 ]
 
 # How much each piece counts towards "middlegame-ness" (24 = all pieces on board).
@@ -559,7 +556,7 @@ def evaluate(board):
     # Mop-up (new in v5): only in late endgames, and only under rules where it is known to help.
     if phase <= MOPUP_MAX_PHASE and MOPUP_ON[0]:
         score += mop_up(board, kings & occ_w, kings & occ_b)
-    return (score if board.turn == chess.WHITE else -score) + TEMPO
+    return score if board.turn == chess.WHITE else -score
 
 
 # ---------------------------------------------------------------------------
