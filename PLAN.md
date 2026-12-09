@@ -19,6 +19,7 @@
 | Tue 8 | **v5** ✅ | Mop-up + draw contempt, Texel tuning (tried, dropped), more think time | v5 > v4 at 0.25 s and 0.5 s ✅ |
 | Thu 10 | freeze | Hundreds of games, a slow-machine test (`--time 0.15`), memory check, all variants, README. **Code freeze** | 0 timeouts or crashes, validate passes |
 | Wed 9 | **v6b** (experimental branch) | Own bitboard board + Chess960 move generator under the v5 search (standard rules only), v5 as fallback | perft = python-chess, > 55% vs v5 at 0.25 s, not worse at 0.5 s |
+| Wed 9 | **v7** (hardening) | No new features: hard stop 80% -> 75%; long timing runs, variants, edge cases, memory | 0 timeouts by the bot, max think < 80% at every limit |
 | Fri 11 | submit | Final validate, read through the code, submit | ✅ |
 | 13–14 | finals | If we make the top 8: adapt the evaluation to the new rule within 24 h | |
 
@@ -106,6 +107,17 @@ python make_submission.py                                             # build + 
 | 9 Dec | v6b | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4-0 x4, antichess 2-2 | all go to the v5 engine (checked in-process); no crashes or timeouts |
 | 9 Dec | v6b | memory, self-play at 1.0 s in one process | 2 games | peak RSS 151 MB | all caches filled to their caps at once: 156 MB |
 | 9 Dec | v6b | level2, 0.15 s (slow-PC sim) | 10 | 10-0 | max 0.109 s, 0 timeouts; make_submission.py PASSED (bot.py 95 KB) |
+| 9 Dec | v7 depth (75% vs v6b's 80%) | v6b, 40 bench positions x 3 reps | 120 each | avg depth 0.25 s 3.36 -> 3.37, 0.5 s 3.82 -> 3.71, 1.0 s 4.43 -> 4.38 | the depth cost of the extra margin is within run-to-run noise at 0.25 s |
+| 9 Dec | **v7** run 1 | v5 (seed 7001) | 300 | +177 =48 -75 (67.0%) | 0.25 s, 2 workers; **2 v7 timeouts** (pos 859, 611; process killed at 0.30 s, so no time logged); 3 moves > 0.22 s: 0.235, 0.224, 0.247 s; p99.9 0.205 s; 0 fallbacks, 0 illegal |
+| 9 Dec | **v7** | level2 (seed 7002) | 200 | 200-0 | 0.25 s; 0 timeouts, max 0.223 s (1 move > 0.22 s; 0.197 s inside get_move), 0 fallbacks |
+| 9 Dec | **v7** run 2 (instrumented) | v5 (seed 7001) | 300 | +185 =53 -62 (70.5%) | 0.25 s; **1 v7 timeout** (pos 62): get_move **returned in 0.176 s**, the answer reached the referee after > 0.30 s; 2 moves > 0.22 s: 0.224, 0.231 s; 0 fallbacks |
+| 9 Dec | **v7** run 3 (instrumented, referee timestamps) | v5 (seed 7003) | 300 | +190 =36 -74 (69.3%) | 0.25 s; **0 timeouts**, 0 moves > 0.22 s, max 0.215 s (0.212 s inside get_move); harness overhead before get_move p50 1.6 / max 23 ms, after p50 0.6 / max 10 ms; 0 fallbacks |
+| 9 Dec | **v7** | v5 at 0.5 s (seed 7005) | 40 | +20 =8 -12 (60.0%) | 0 timeouts, avg 0.327 s, **max 0.3997 s** (79.9%; 24 ms over the 0.375 s budget inside get_move), next 0.387 s; 0 fallbacks |
+| 9 Dec | **v7** | v5 at 1.0 s (seed 7005) | 40 | +25 =10 -5 (75.0%) | 0 timeouts, avg 0.635 s, max 0.784 s; 0 fallbacks |
+| 9 Dec | v7 | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4-0 x4, antichess 3-1 | every move by the v5 engine (logged per move); no crashes or timeouts, max 0.195 s |
+| 9 Dec | v7 | v5 in horde, in-process (fixed setup: the referee cannot play it) | 4 | 2-2 (Black won all 4) | 290 moves, all by the v5 engine, max 0.195 s |
+| 9 Dec | v7 edge cases | in-process | 80 calls | 0 failures | 1 legal move, 3 mates in 1 (all found), 3 KQK/KRK stalemate traps (none stalemated), half-move clock 99 (incl. mate on move 100), 6 real 199-ply move stacks, FEN boards with empty stack (960 castling, en passant, check, promotion), limits 0.03-1.0 s; worst 0.023 s at 0.05 s |
+| 9 Dec | v7 | memory, self-play at 1.0 s in one process | 2 games (167 + 61 plies) | peak RSS 148 MB | FAST_TT 386k of 400k; max think 0.767 s; make_submission.py PASSED (bot.py 95,199 B, 33 MB in its check) |
 Notes: v1 only uses ~0.14 s of the 0.25 s limit (max 0.176 s). There's room to think longer safely (v2).
 
 
@@ -149,4 +161,10 @@ Independent check of v6b (9 Dec, separate 2-core box, Python 3.13):
 | v6b vs level2, 0.25 s, 15 pairs, 1 game at a time, nothing else running | 30-0, avg 0.165 s, **max 0.204 s** |
 | v6b vs Stockfish 2300, 0.25 s, 15 pairs (seed 2300) | +3 =6 -21 (20%); v5 on the same seed: 15% |
 | make_submission.py | PASSED (bot.py 94,963 B of 102,400 B) |
+
+Notes on v7 (hardening, 9 Dec; no new features):
+- Only change: TIME_HARD 0.80 -> 0.75 (hard stop 0.1875 s at 0.25 s, 0.375 s at 0.5 s, 0.75 s at 1.0 s). Search, evaluation and move generator are identical to v6b.
+- Timeouts at 0.25 s: 3 in 900 games vs v5 (52k of our moves), 0 in 200 vs level2. They are not in the bot: in the one we could time, get_move returned after 0.176 s and the answer still reached the referee after 0.30 s. With referee-side timestamps (run 3), the time outside get_move is normally < 25 ms, so a > 125 ms gap is an outside stall. This VM shows CPU steal time, and a 5 ms sleep loop running alongside woke ~50 ms late at multiples of 600 s. Memory pressure was 0 the whole time (16 GB free). On a quiet arena PC this should not happen; the bot cannot guard against it except by thinking less.
+- Inside get_move the worst overshoot past the budget was 46 ms (run 1), 24 ms at 0.5 s, else < 25 ms. Every node checks the clock every 64 nodes, so the likely source is a dict resize that cannot be interrupted: FAST_TT growing past 349,525 entries costs 7-25 ms once per fill (measured), EVAL_CACHE past 174,762 about 4 ms. Capping FAST_TT at ~340k would avoid the biggest resize; not done at freeze, as it is within the 112 ms of slack and the tables fit in memory.
+- Test harness used (scratch, not in the repo): a wrapper bot that logs each get_move's entry / exit time, engine and any fallback, and a copy of tools/match.py that logs referee send / receive times and lists every think time above 88% of the limit.
 
