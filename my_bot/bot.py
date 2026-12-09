@@ -58,8 +58,23 @@ New in v5 (winning won games, using the clock better):
     (tools/selfplay.py, tools/tune.py) but the tuned weights did not beat the
     hand-set ones (50.5% over 200 games), so the hand-set values are kept.
 
-Rules are never hard-coded: legal moves, checks and game endings all come from
-python-chess, so the bot keeps working if the finals change the rules.
+New in v6b (the same search and evaluation, about 1.8x faster; see the "v6" section
+at the end of the file):
+  * our OWN BOARD: bitboards (one int per piece type and colour), moves as ints,
+    make/unmake in place, incremental Zobrist key and material + piece-square score;
+  * our OWN MOVE GENERATOR for Chess960 (castling, en passant, promotions):
+    pseudo-legal moves, legal if our king is not attacked after the move;
+  * FastSearcher = v5's Searcher on that board (plus: TT move tried before the other
+    moves are generated, an evaluation cache, insufficient material as a draw);
+  * used ONLY for a plain chess.Board under standard rules. Any other board (variants,
+    the finals' rule change) uses the v5 engine below, and so does any surprise: the
+    fast engine's move must be in python-chess's legal moves, and any error hands
+    over to the v5 engine (see get_move at the very end).
+
+Rules are never hard-coded for anything but standard chess: in every other case legal
+moves, checks and game endings all come from python-chess, so the bot keeps working
+if the finals change the rules. Our own standard-chess rules are checked against
+python-chess with perft (tools/perft_check.py).
 """
 
 import gc

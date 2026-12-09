@@ -18,6 +18,7 @@
 | Wed 9 | **v4** ✅ | PVS, null-move pruning, late move reductions, aspiration windows, delta pruning in quiescence | v4 > v3 at 0.25 s and 0.5 s ✅ |
 | Tue 8 | **v5** ✅ | Mop-up + draw contempt, Texel tuning (tried, dropped), more think time | v5 > v4 at 0.25 s and 0.5 s ✅ |
 | Thu 10 | freeze | Hundreds of games, a slow-machine test (`--time 0.15`), memory check, all variants, README. **Code freeze** | 0 timeouts or crashes, validate passes |
+| Wed 9 | **v6b** (experimental branch) | Own bitboard board + Chess960 move generator under the v5 search (standard rules only), v5 as fallback | perft = python-chess, > 55% vs v5 at 0.25 s, not worse at 0.5 s |
 | Fri 11 | submit | Final validate, read through the code, submit | ✅ |
 | 13–14 | finals | If we make the top 8: adapt the evaluation to the new rule within 24 h | |
 
@@ -94,6 +95,17 @@ python make_submission.py                                             # build + 
 | 8 Dec | v5 / v4 ladder (seed 1210) | Stockfish 1500 / 1800 | 20 each | v5 77.5% / 27.5%; v4 32.5% / 32.5% | over all 120 ladder games both score 37.9%: the ladder can't separate them at 20 games per level |
 | 8 Dec | v5 | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4–0 ×4, antichess 0–4 (seeds 78/79: 6–2, 5–3, the same as v4) | no crashes or timeouts |
 | 8 Dec | v5 | memory, self-play at 1.0 s in one process | 2 games | peak RSS 137 MB | max move 0.803 s; make_submission.py PASSED |
+| 9 Dec | v6b correctness: perft | python-chess | 2 x 2,000 positions | PASSED both | seeds 1 and 9 (the second on the final code); move lists 2 plies deep, keys / scores / castling / en passant after every move, evaluation = v5, perft(3) on all, perft(4) on 200 (+24 hand-made edge cases); 344 with castling, 144 en passant, 124 unusable en-passant square, 410 promotions, 458 in check |
+| 9 Dec | v6b fixed-depth search | v5, 40 bench positions, depth 4 | 40 | same move 40/40, score 40/40, nodes 36/40 | with ties broken the same way; the 4 others are TT hash collisions in **v5** (Python `hash()` maps f8/g8/h8 onto a1/b1/c1), shown by tools/v5_collisions.py |
+| 9 Dec | v6b speed | v5 (tools/bench.py) | 40 positions | 22.5k -> 41.9k nodes/s (x1.86) | evaluation 68k -> 135k/s; average depth reached by get_move: 0.25 s 2.88 -> 3.40, 0.5 s 3.45 -> 3.65 |
+| 9 Dec | v6b (first run; code changed during the match) | v5 (seed 1210) | 100 | +65 =16 -19 (73.0%) | 0.25 s; avg 0.176 s, max 0.263 s (4 cores overloaded by other tests) |
+| 9 Dec | **v6b** | v5 (seed 4711) | 100 | +55 =17 -28 (63.5%) | 0.25 s; avg 0.177 s, max 0.226 s; 3 **v5** timeouts in games 1-5 while a benchmark was still running (62.4% without them) |
+| 9 Dec | **v6b** | v5 at 0.5 s (seed 5150) | 40 | +26 =4 -10 (70.0%) | avg 0.346 s, max 0.426 s, 0 timeouts |
+| 9 Dec | v6b hunt | level2 / v5 | 190 / 147 | +190 / +100 =18 -29 (74%) | 0.25 s, referee; 0 illegal moves, crashes or timeouts by v6b (1 v5 timeout); max 0.215 s |
+| 9 Dec | v6b hunt, in-process | random / v5 | 150 / 80 | 7,110 moves checked | 0.03-0.15 s; 0 illegal moves, 0 fallbacks to v5 |
+| 9 Dec | v6b | level2 in threecheck / atomic / kingofthehill / crazyhouse / antichess | 4 each | 4-0 x4, antichess 2-2 | all go to the v5 engine (checked in-process); no crashes or timeouts |
+| 9 Dec | v6b | memory, self-play at 1.0 s in one process | 2 games | peak RSS 151 MB | all caches filled to their caps at once: 156 MB |
+| 9 Dec | v6b | level2, 0.15 s (slow-PC sim) | 10 | 10-0 | max 0.109 s, 0 timeouts; make_submission.py PASSED (bot.py 95 KB) |
 Notes: v1 only uses ~0.14 s of the 0.25 s limit (max 0.176 s). There's room to think longer safely (v2).
 
 
@@ -121,3 +133,11 @@ Notes on v5:
 - The weights refactor itself changes nothing: evaluate() is identical to v4 on 22,496 random positions (mop-up off).
 - Time: the biggest gain of v5 (59% vs step 1). Max think stayed <= 0.216 s at 0.25 s over 300+ games, under the 0.23 s target. On a slower arena PC the 80% hard stop still leaves 50 ms + the 50 ms tolerance.
 - Stockfish ladders at 20 games per level are too noisy to compare versions: the same version swung from 32.5% to 77.5% vs SF 1500 between two seeds. Use head-to-head matches of 100+ games.
+
+Notes on v6b (experimental, branch only until accepted):
+- What it is: our own board (bitboards, moves as ints, make/unmake, incremental Zobrist key and material/PST score) and our own Chess960 move generator, under a line-for-line port of the v5 search and evaluation. Used only for a plain `chess.Board` under standard rules; every other board class (variants, the finals' rule change) uses v5. Any illegal move or exception hands over to v5 (tested by forcing both).
+- Changes beyond the port: the TT move is tried before the other moves are generated; quiescence sorts captures with a capture-only key; evaluations cached by Zobrist key; the cycle garbage collector is paused during the search (+15%); insufficient material is a draw in the search, and mate on the 100th half-move beats the 50-move rule (both as python-chess rules them; v5 had neither).
+- v5 bug found on the way: v5's TT key is Python's `hash()` of python-chess's transposition key. Python hashes ints modulo 2^61-1, so a piece on f8/g8/h8 gives the same hash as on a1/b1/c1 and two different positions can share a TT entry. Rare, but real (5 to 7 wrong TT hits in some 4-ply searches). Zobrist keys fix it.
+- Tried and dropped: inlining the node counter and the evaluation-cache lookup (1-3%, within noise).
+- Tools: `tools/perft_check.py` (perft + state checks vs python-chess), `tools/equiv_check.py` (fixed-depth search vs v5), `tools/stress.py` (in-process illegal-move / fallback hunt, memory), `tools/v5_collisions.py`.
+
