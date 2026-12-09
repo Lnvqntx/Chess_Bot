@@ -65,14 +65,30 @@ def bench(mod, fens, depth):
     # 1. evaluate() alone
     n = 0
     t0 = time.perf_counter()
+    fast = hasattr(mod, "FastSearcher")
+    items = [mod.Position.from_board(b) for b in boards] if fast else boards
+    evaluate = mod._evaluate if fast else mod.evaluate       # (fast: without the cache)
     while time.perf_counter() - t0 < 1.0:
-        for b in boards:
-            mod.evaluate(b)
-        n += len(boards)
+        for b in items:
+            evaluate(b)
+        n += len(items)
     eval_rate = n / (time.perf_counter() - t0)
     # 2. fixed-depth search
     nodes = 0
     t0 = time.perf_counter()
+    if hasattr(mod, "FastSearcher"):           # v6+: the fast engine on its own board
+        for b in boards:
+            mod.FAST_TT.clear()
+            mod.EVAL_CACHE.clear()
+            s = mod.FastSearcher()
+            s.deadline = float("inf")
+            s.set_game(b)
+            pos = mod.Position.from_board(b)
+            ordered = s.order(pos, pos.legal_moves(), 0)
+            for d in range(1, depth + 1):
+                _, ordered = s.root(pos, d, ordered)
+            nodes += s.nodes
+        return eval_rate, nodes, time.perf_counter() - t0
     for b in boards:
         mod.TT.clear()
         s = mod.Searcher()
@@ -95,6 +111,9 @@ def timed(mod, fens, time_limit):
     for f in fens:
         b = chess.Board(f, chess960=True)
         mod.TT.clear()
+        if hasattr(mod, "FAST_TT"):
+            mod.FAST_TT.clear()
+            mod.EVAL_CACHE.clear()
         mod.LAST_INFO.clear()
         mod.get_move(b, time_limit)
         depths.append(mod.LAST_INFO.get("depth", 0))
