@@ -1,5 +1,5 @@
 """
-Chessbot League 2026 - our bot (v5).
+Chessbot League 2026 - our bot (v7).
 
 How it thinks, in one paragraph:
   get_move() runs ITERATIVE DEEPENING: it searches 1 move deep, then 2, then 3 ...
@@ -70,6 +70,9 @@ at the end of the file):
     the finals' rule change) uses the v5 engine below, and so does any surprise: the
     fast engine's move must be in python-chess's legal moves, and any error hands
     over to the v5 engine (see get_move at the very end).
+
+New in v7 (safety only, no new features): the hard stop is back at 75% of the limit
+(v5/v6b: 80%) for extra margin on a slower arena PC.
 
 Rules are never hard-coded for anything but standard chess: in every other case legal
 moves, checks and game endings all come from python-chess, so the bot keeps working
@@ -988,8 +991,9 @@ class Searcher:
 
 
 # TIME USE (v5). Hard stop: TIME_HARD of the limit, and at least TIME_MARGIN seconds
-# before it (at 0.25 s: 0.200 s; v4 stopped at 75%, 0.1875 s).
-TIME_HARD = 0.80
+# before it (at 0.25 s: 0.1875 s). v5/v6b used 80%; v7 is back at 75% for a bigger
+# margin on a slower arena PC (the fast engine loses almost no depth by it).
+TIME_HARD = 0.75
 TIME_MARGIN = 0.05
 # Start a new depth only if this fraction of its predicted time still fits in the budget.
 # (v2 used 0.5, v3/v4 0.4; v5 FRAC_START, so a new depth is started more often.)
@@ -1024,7 +1028,7 @@ def slow_get_move(board, time_limit):
             TT.clear()
             _tt_variant = variant
         # Hard stop well inside the limit (the arena PC may be slower than ours):
-        # 80% of the limit, and always at least 50 ms before it (at 0.25 s: 0.200 s).
+        # 75% of the limit, and always at least 50 ms before it (at 0.25 s: 0.1875 s).
         budget = max(0.02, min(time_limit * TIME_HARD, time_limit - TIME_MARGIN))
         s = Searcher()
         s.deadline = start + budget
