@@ -88,6 +88,7 @@ def main():
     if args.canonical:
         canonical(v5, fast)
         fast.FastSearcher.staged = args.staged
+        fast.FastSearcher.v6_rules = False     # v5 has no insufficient-material draw
     same_move = same_score = same_nodes = 0
     t5 = tf = 0.0
     n5 = nf = 0

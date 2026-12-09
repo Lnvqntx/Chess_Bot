@@ -1108,6 +1108,7 @@ DOUBLE_PUSH, EN_PASSANT, CASTLE = 1, 2, 3
 RANK_1, RANK_8 = 0xFF, 0xFF << 56
 BACK_RANK = [RANK_8, RANK_1]           # [colour]: its own back rank
 FILE_A, FILE_H = 0x0101010101010101, 0x8080808080808080
+DARK_SQUARES = 0xAA55AA55AA55AA55      # a1 is dark
 
 
 def _leaper_table(steps):
@@ -1523,6 +1524,24 @@ class Position:
             bb[cap] ^= 1 << cs
             occ[us ^ 1] ^= 1 << cs
 
+    def insufficient_material(self):
+        """python-chess's is_insufficient_material(): neither side can ever mate.
+        A side cannot mate with a bare king; with king + one knight if the other side
+        has nothing but a king and queens; with bishops only if every bishop on the
+        board stands on one square colour and there are no pawns or knights."""
+        bb, occ = self.bb, self.occ
+        if bb[1] | bb[9] | bb[4] | bb[12] | bb[5] | bb[13]:
+            return False                     # pawns, rooks or queens: never insufficient
+        knights, bishops = bb[2] | bb[10], bb[3] | bb[11]
+        for c in (0, 1):
+            if occ[c] & knights:
+                if occ[c].bit_count() > 2 or occ[c ^ 1] & ~(bb[6] | bb[14] | bb[5] | bb[13]):
+                    return False
+            elif occ[c] & bishops:
+                if knights or (bishops & DARK_SQUARES and bishops & ~DARK_SQUARES):
+                    return False
+        return True
+
     def plausible(self, m):
         """Sanity test for a move from the TT before it is made without being generated
         (only a Zobrist key collision could make it wrong): our piece on its from-square,
@@ -1660,6 +1679,7 @@ class FastSearcher:
     One change: the TT move is tried before the other moves are generated (see
     staged_moves); `staged = False` restores v5's exact order, for testing."""
     staged = True
+    v6_rules = True     # also score insufficient material and mate-on-move-100 correctly
 
     def __init__(self):
         self.nodes = 0
@@ -1814,12 +1834,22 @@ class FastSearcher:
     def negamax(self, pos, depth, alpha, beta, ply):
         self.check_time()
         key = pos.key
-        if ply > 0:
+        in_check = pos.in_check()
+        if ply > 0 and self.v6_rules:
+            # Draws as python-chess / the referee rule them: 50-move rule (unless this
+            # is checkmate: outcome() looks at mate first), dead positions (insufficient
+            # material), and repetition (one repeat is enough inside the search, as in v5).
+            if pos.half >= 100 and not (in_check and not pos.has_legal_move(True)):
+                return self.draw_score(ply)
+            if pos.insufficient_material():
+                return self.draw_score(ply)
+            if pos.half >= 4 and (key in self.game_keys or key in self.path):
+                return self.draw_score(ply)
+        elif ply > 0:                                   # v5's rules (for tools/equiv_check.py)
             if pos.half >= 100:
                 return self.draw_score(ply)
             if pos.half >= 4 and (key in self.game_keys or key in self.path):
                 return self.draw_score(ply)
-        in_check = pos.in_check()
         if in_check and ply < 2 * self.root_depth:
             depth += 1                                   # check extension
         if depth <= 0:
@@ -1993,13 +2023,10 @@ def get_move(board: chess.Board, time_limit: float) -> chess.Move:
             try:
                 move = fast_get_move(board, time_limit, start)
             finally:
+                gc.freeze()          # everything alive now is long-lived: never scan it
                 gc.enable()
             if move in legal:
                 LAST_INFO["engine"] = "fast"
-                try:
-                    gc.freeze()
-                except Exception:
-                    pass
                 return move
             LAST_INFO["fallback"] = "illegal " + move.uci()
         except Exception as e:                       # never crash: use the v5 engine

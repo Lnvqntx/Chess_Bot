@@ -88,6 +88,9 @@ def main():
     print(f"\n{args.games} games vs {args.opponent} in {time.time() - t_start:.0f}s: {results}")
     print(f"moves checked {moves_checked}, illegal {illegal}, fallbacks {fallbacks}, "
           f"max think time {max_ratio:.0%} of the limit")
+    import resource
+    print(f"peak memory (RSS) of this process: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MB "
+          f"(fast TT {len(bot.FAST_TT)} entries, eval cache {len(bot.EVAL_CACHE)})")
     sys.exit(1 if illegal or fallbacks else 0)
 
 

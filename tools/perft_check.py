@@ -53,6 +53,8 @@ def check_node(board, pos, depth, errors, where):
         errors.append(f"{where} {board.fen()} eval {B.fast_evaluate(pos)} != {B.evaluate(board)}")
     if pos.in_check() != board.is_check():
         errors.append(f"{where} {board.fen()} in_check")
+    if pos.insufficient_material() != board.is_insufficient_material():
+        errors.append(f"{where} {board.fen()} insufficient material")
     if depth == 0:
         return
     before = snapshot(pos)
@@ -160,6 +162,16 @@ TRICKY = [
     "2r1k2r/1P6/8/8/8/8/6p1/R3K2R w KQk - 0 1",  # promotions with capture, castling
     "4k3/8/8/2pP4/8/8/8/4K3 w - c6 0 1",
     "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 99 1",     # half-move clock near 100
+    # insufficient material: drawn / not drawn pairs
+    "8/8/4k3/8/8/2N5/4K3/8 w - - 0 1",           # K+N v K: dead
+    "8/8/4k3/8/8/2NN4/4K3/8 w - - 0 1",          # K+N+N v K: not dead
+    "8/8/4k3/3q4/8/2N5/4K3/8 w - - 0 1",         # K+N v K+Q: not dead (Q side can mate)
+    "8/8/4k3/3n4/8/2N5/4K3/8 w - - 0 1",         # K+N v K+N: not dead
+    "8/8/2b1k3/8/8/2B5/4K3/8 w - - 0 1",         # bishops on one colour: dead
+    "8/8/3bk3/8/8/2B5/4K3/8 w - - 0 1",          # opposite colours: not dead
+    "8/8/4k3/8/8/2BB4/4K3/8 w - - 0 1",          # two bishops: not dead
+    "8/8/4k3/8/8/8/4K3/8 w - - 0 1",             # bare kings
+    "8/8/4k3/8/8/2B5/4KN2/8 w - - 0 1",          # B+N: not dead
 ]
 
 
