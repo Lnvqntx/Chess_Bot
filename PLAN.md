@@ -141,3 +141,12 @@ Notes on v6b (experimental, branch only until accepted):
 - Tried and dropped: inlining the node counter and the evaluation-cache lookup (1-3%, within noise).
 - Tools: `tools/perft_check.py` (perft + state checks vs python-chess), `tools/equiv_check.py` (fixed-depth search vs v5), `tools/stress.py` (in-process illegal-move / fallback hunt, memory), `tools/v5_collisions.py`.
 
+Independent check of v6b (9 Dec, separate 2-core box, Python 3.13):
+| Check | Result |
+|---|---|
+| Own move generator vs python-chess, 250 random games biased to captures/promotions/castling/checks, fresh + incremental positions, incl. chess960=False | 55,732 positions, **0 mismatches** |
+| v6b vs v5, 0.25 s, 30 pairs (seed 4141) | +29 =13 -18 (**59.2%**), 0 timeouts; max 0.287 s while another CPU-heavy job ran on the box |
+| v6b vs level2, 0.25 s, 15 pairs, 1 game at a time, nothing else running | 30-0, avg 0.165 s, **max 0.204 s** |
+| v6b vs Stockfish 2300, 0.25 s, 15 pairs (seed 2300) | +3 =6 -21 (20%); v5 on the same seed: 15% |
+| make_submission.py | PASSED (bot.py 94,963 B of 102,400 B) |
+
