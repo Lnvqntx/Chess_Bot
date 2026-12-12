@@ -176,3 +176,7 @@ the v7 hardening can't happen mid-search. Nothing else changed.
 | v8 vs v7, 0.25 s, 20 pairs (seed 1212) | +18 =7 -15 (53.8%, equal strength), avg 0.164 s, max 0.195 s, 0 timeouts |
 | In-process smoke test, 6 games x 60 moves | 0 illegal moves, max 0.189 s |
 
+## SUBMITTED: Sat 12 Dec 2026, 20:04 IST
+`Abomasnow.zip` = v8 (`my_bot/bot.py` = `versions/v8.py`) + `my_bot/README.md`. Team Abomasnow, solo (Lochan).
+Validator PASSED. Git tag: `submitted-v8`. Next: Round 1 results; if we make the top 8, see FINALS.md.
+
