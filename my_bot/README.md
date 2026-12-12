@@ -1,6 +1,6 @@
-# Team name: <your team name>
+# Team name: Abomasnow
 
-**Members:** Lochan (<roll number>)
+**Members:** Lochan (solo team)
 
 ## Our approach
 - **Search:** iterative deepening negamax with alpha-beta pruning. The bot searches 1, 2, 3… moves deep and keeps the best move found so far. The best move from each depth is searched first at the next one.
