@@ -178,5 +178,5 @@ the v7 hardening can't happen mid-search. Nothing else changed.
 
 ## SUBMITTED: Sat 12 Dec 2026, 20:04 IST
 `Abomasnow.zip` = v8 (`my_bot/bot.py` = `versions/v8.py`) + `my_bot/README.md`. Team Abomasnow, solo (Lochan).
-Validator PASSED. Git tag: `submitted-v8`. Next: Round 1 results; if we make the top 8, see FINALS.md.
+Validator PASSED. Submitted code = commit 59f2d5d + README update. Next: Round 1 results; if we make the top 8, see FINALS.md.
 
