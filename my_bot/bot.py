@@ -620,7 +620,7 @@ class OutOfTime(Exception):
 # It is a module-level global, so it survives between moves of the same game.
 EXACT, LOWER, UPPER = 0, 1, 2
 TT = {}
-TT_MAX_ENTRIES = 400_000      # ~120 MB (measured); the table is emptied when it gets this big
+TT_MAX_ENTRIES = 300_000      # emptied between moves when bigger; stays below Python's dict resize at ~349k entries
 _tt_variant = None            # which rule variant the table belongs to
 
 
@@ -1641,7 +1641,7 @@ def _span(a, b):
 
 
 EVAL_CACHE = {}               # Zobrist key -> fast_evaluate() score
-EVAL_CACHE_MAX = 200_000      # about 25 MB; emptied when full
+EVAL_CACHE_MAX = 170_000      # about 20 MB; emptied when full (below the dict resize at ~174k entries)
 
 
 def fast_evaluate(pos):
@@ -1689,7 +1689,8 @@ def _evaluate(pos):
 
 
 FAST_TT = {}                  # the fast engine's own TT (Zobrist keys), same entries as TT
-FAST_TT_MAX = 400_000
+FAST_TT_MAX = 300_000         # emptied between moves when bigger, so one move never pushes it past ~349k entries,
+                              # where Python would resize the dict in one 7-25 ms step mid-search
 
 
 class FastSearcher:

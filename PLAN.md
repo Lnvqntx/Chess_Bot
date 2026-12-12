@@ -168,3 +168,11 @@ Notes on v7 (hardening, 9 Dec; no new features):
 - Inside get_move the worst overshoot past the budget was 46 ms (run 1), 24 ms at 0.5 s, else < 25 ms. Every node checks the clock every 64 nodes, so the likely source is a dict resize that cannot be interrupted: FAST_TT growing past 349,525 entries costs 7-25 ms once per fill (measured), EVAL_CACHE past 174,762 about 4 ms. Capping FAST_TT at ~340k would avoid the biggest resize; not done at freeze, as it is within the 112 ms of slack and the tables fit in memory.
 - Test harness used (scratch, not in the repo): a wrapper bot that logs each get_move's entry / exit time, engine and any fallback, and a copy of tools/match.py that logs referee send / receive times and lists every think time above 88% of the limit.
 
+## v8 (12 Dec, FINAL) - table caps below Python's dict-resize points
+TT_MAX_ENTRIES / FAST_TT_MAX 400k -> 300k, EVAL_CACHE_MAX 200k -> 170k, so the 7-25 ms dict resize found in
+the v7 hardening can't happen mid-search. Nothing else changed.
+| Check | Result |
+|---|---|
+| v8 vs v7, 0.25 s, 20 pairs (seed 1212) | +18 =7 -15 (53.8%, equal strength), avg 0.164 s, max 0.195 s, 0 timeouts |
+| In-process smoke test, 6 games x 60 moves | 0 illegal moves, max 0.189 s |
+
