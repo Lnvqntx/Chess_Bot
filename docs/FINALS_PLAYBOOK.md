@@ -1,4 +1,4 @@
-# Finals playbook: the 24-hour rule change
+# Finals playbook (prepared, not used: we did not qualify)
 
 If we make the top 8, the organisers reveal a rule change and we get 24 hours to adapt. Time per move in the finals: **1.0 s**.
 

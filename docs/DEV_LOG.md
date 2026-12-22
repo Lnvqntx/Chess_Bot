@@ -180,3 +180,8 @@ the v7 hardening can't happen mid-search. Nothing else changed.
 `Abomasnow.zip` = v8 (`my_bot/bot.py` = `versions/v8.py`) + `my_bot/README.md`. Team Abomasnow, solo (Lochan).
 Validator PASSED. Submitted code = commit 59f2d5d + README update. Next: Round 1 results; if we make the top 8, see FINALS.md.
 
+## Final result (published 22 Dec 2026)
+Round 1 (Qualifier, 24 games vs house levels 2-7 at 0.25 s): **rank 115 / 136, 17 / 84 points (8 W, 2 D, 14 L)**.
+Did not qualify for Round 2 (top 16; cut-off was 43 points). Per-game logs were not published, so the gap
+between local testing and the arena result is not explained. See "Lessons learned" in the main README.
+
